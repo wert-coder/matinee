@@ -1,14 +1,14 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
-/model/meta.json
+/data/catalogue.json
+  Cache-Control: public, max-age=3600
+
+/data/catalogue.meta.json
   Cache-Control: public, max-age=300
 
-/model/catalog.json
-  Cache-Control: public, max-age=3600
-
-/model/model.bin
-  Cache-Control: public, max-age=3600
+/og.png
+  Cache-Control: public, max-age=86400
 
 /
   Cache-Control: public, max-age=0, must-revalidate

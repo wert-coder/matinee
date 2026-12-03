@@ -1,101 +1,77 @@
-import { useEffect, useState } from "react";
-import { api } from "../api";
-import { ShuffleIcon } from "../icons";
-import { navigate, Link } from "../router";
-import { useMatinee } from "../store";
-import type { Movie } from "../types";
-import { MovieCard } from "../components/MovieCard";
-import { GridSkeleton } from "../components/Skeleton";
+import { useCatalogue } from "../catalogue";
+import { regionName } from "../format";
+import { BookmarkIcon, ShuffleIcon } from "../icons";
+import { Link, navigate } from "../router";
+import { useTaste, watchlistFilms } from "../store";
+import { EmptyState } from "../components/EmptyState";
+import { FilmCard } from "../components/FilmCard";
+import { RowSkeleton } from "../components/Skeleton";
 
 export function Watchlist() {
-  const state = useMatinee();
-  const idsKey = state.watchlist.join(",");
-  const [items, setItems] = useState<Movie[]>([]);
-  const [loading, setLoading] = useState(state.watchlist.length > 0);
-  const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
+  const { catalogue } = useCatalogue();
+  const taste = useTaste();
+  const films = watchlistFilms(taste);
 
-  useEffect(() => {
-    if (!state.watchlist.length) {
-      setItems([]);
-      setLoading(false);
-      setError(null);
-      return;
-    }
-    const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-    api
-      .moviesByIds(state.watchlist, controller.signal)
-      .then((response) => {
-        if (controller.signal.aborted) return;
-        setItems(response.items);
-        setLoading(false);
-      })
-      .catch((reason: unknown) => {
-        if (controller.signal.aborted) return;
-        setError(reason instanceof Error ? reason.message : "Could not load your watchlist.");
-        setLoading(false);
-      });
-    return () => controller.abort();
-  }, [idsKey, attempt]);
-
-  function pickRandom() {
-    if (!state.watchlist.length) return;
-    const id = state.watchlist[Math.floor(Math.random() * state.watchlist.length)];
-    navigate(`/film/${id}`);
-  }
-
-  if (!state.watchlist.length) {
-    return (
-      <div className="state-block state-block--page">
-        <p className="eyebrow">The shelf</p>
-        <h1>Nothing saved yet.</h1>
-        <p>
-          Use the bookmark on any film card. Saved films are held back from your
-          recommendations until you have rated them.
-        </p>
-        <Link to="/films" className="btn">
-          Browse the catalogue
-        </Link>
-      </div>
-    );
+  function pickOne() {
+    if (!films.length) return;
+    const film = films[Math.floor(Math.random() * films.length)];
+    if (film) navigate(`/film/${film.id}`);
   }
 
   return (
-    <div className="watchlist-page">
-      <header className="page-head">
-        <div>
-          <p className="eyebrow">Saved for later</p>
-          <h1 className="display page-title">The shelf.</h1>
-          <p className="lede">
-            {state.watchlist.length} {state.watchlist.length === 1 ? "film" : "films"} waiting.
-            These are left out of Discover until you rate them.
-          </p>
-        </div>
-        <button type="button" className="btn" onClick={pickRandom} disabled={state.watchlist.length < 2}>
-          <ShuffleIcon size={15} /> Pick one at random
-        </button>
-      </header>
+    <div className="page page--watchlist">
+      <div className="container">
+        <header className="page-head">
+          <div>
+            <p className="eyebrow">Watchlist</p>
+            <h1>Saved for the right night.</h1>
+            <p className="page-head__lede">
+              {films.length
+                ? `${films.length} ${films.length === 1 ? "film" : "films"} waiting. Streaming availability is shown on each film page for ${regionName(taste.region)}.`
+                : "A place for the films you want to remember. Add one from anywhere in Matinee."}
+            </p>
+          </div>
+          {films.length ? (
+            <button type="button" className="btn btn--primary" onClick={pickOne}>
+              <ShuffleIcon size={17} /> Pick one for tonight
+            </button>
+          ) : null}
+        </header>
 
-      {error ? (
-        <div className="state-block">
-          <p className="eyebrow">Connection</p>
-          <h2>The shelf didn’t load.</h2>
-          <p>{error}</p>
-          <button type="button" className="btn" onClick={() => setAttempt((value) => value + 1)}>
-            Try again
-          </button>
-        </div>
-      ) : loading ? (
-        <GridSkeleton count={state.watchlist.length} />
-      ) : (
-        <div className="grid">
-          {items.map((movie) => (
-            <MovieCard key={movie.id} movie={movie} />
-          ))}
-        </div>
-      )}
+        {!catalogue ? (
+          <RowSkeleton cards={6} />
+        ) : films.length ? (
+          <>
+            <div className="film-grid">
+              {films.map((film, index) => (
+                <FilmCard key={film.id} film={film} priority={index < 8} />
+              ))}
+            </div>
+            <div className="watchlist-note">
+              <BookmarkIcon size={16} />
+              <p>
+                Tap the check on a poster to remove it. Your watchlist syncs with your account when
+                you&apos;re signed in.
+              </p>
+              <Link to="/browse" className="text-link">
+                Add another film
+              </Link>
+            </div>
+          </>
+        ) : (
+          <EmptyState
+            eyebrow="Nothing saved yet"
+            title="A shortlist is a good place to start."
+            body="When a poster catches your eye, tap the bookmark. It lands here, with where to watch it when you're ready."
+            icon={<BookmarkIcon size={28} />}
+            action={
+              <Link to="/browse" className="btn btn--primary">
+                Browse films
+              </Link>
+            }
+          />
+        )}
+      </div>
     </div>
   );
 }

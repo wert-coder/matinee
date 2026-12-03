@@ -1,217 +1,340 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
-import { compactNumber, fullNumber, yearLabel } from "../format";
-import { ArrowLeftIcon, ArrowRightIcon, BookmarkIcon } from "../icons";
+import { useCatalogue } from "../catalogue";
+import { backdrop, genreLine, image, runtime, year } from "../format";
+import { useExplain, useFilmData, useSimilar } from "../hooks";
+import {
+  ArrowLeftIcon,
+  CheckIcon,
+  ExternalIcon,
+  HeartIcon,
+  PlayIcon,
+  StarIcon,
+  XIcon,
+  BookmarkIcon,
+} from "../icons";
 import { Link } from "../router";
-import { ratingEntries, setRating, toggleWatchlist, useMatinee } from "../store";
-import type { FilmResponse } from "../types";
-import { MovieCard } from "../components/MovieCard";
+import { setRegion, toggleRating, toggleWatchlist, useTaste } from "../store";
+import type { Film, Pick } from "../types";
+import { FilmRow, type RowItem } from "../components/FilmRow";
 import { Poster } from "../components/Poster";
-import { Stars } from "../components/Stars";
+import { ProviderBadges } from "../components/ProviderBadges";
+import { TrailerModal } from "../components/TrailerModal";
+import { EmptyState } from "../components/EmptyState";
+import { Skeleton } from "../components/Skeleton";
 
 export function Film({ id }: { id: number }) {
-  const state = useMatinee();
-  const [film, setFilm] = useState<FilmResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [predicted, setPredicted] = useState<number | null>(null);
-  const entries = ratingEntries(state);
-  const entriesKey = JSON.stringify(entries);
+  const { byId } = useCatalogue();
+  const { film, providers, loading, error } = useFilmData(id);
+  const { picks } = useSimilar(film);
+  const { data: explanation, loading: explaining } = useExplain(film);
+  const taste = useTaste();
+  const [trailerOpen, setTrailerOpen] = useState(false);
 
   useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-    setFilm(null);
-    api
-      .film(id, controller.signal)
-      .then((response) => {
-        if (controller.signal.aborted) return;
-        setFilm(response);
-        setLoading(false);
-      })
-      .catch((reason: unknown) => {
-        if (controller.signal.aborted) return;
-        setError(reason instanceof Error ? reason.message : "Could not load this film.");
-        setLoading(false);
-      });
-    return () => controller.abort();
-  }, [id, attempt]);
-
-  useEffect(() => {
-    if (entries.length < 3) {
-      setPredicted(null);
-      return;
-    }
-    const controller = new AbortController();
-    api
-      .predict(entries, [id], controller.signal)
-      .then((response) => {
-        if (controller.signal.aborted) return;
-        setPredicted(response.predictions[0]?.predicted ?? null);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setPredicted(null);
-      });
-    return () => controller.abort();
-  }, [id, entriesKey]);
-
-  useEffect(() => {
-    if (film) document.title = `${film.movie.title} — Matinee`;
-    return () => {
-      document.title = "Matinee — a film desk";
-    };
+    if (film) document.title = `${film.title} (${year(film)}) — Matinee`;
   }, [film]);
 
-  if (loading) {
+  if (loading && !film) {
+    return <FilmSkeleton />;
+  }
+
+  if (!film) {
     return (
-      <div className="film" aria-busy="true">
-        <div className="film__top">
-          <span className="skeleton-line skeleton-line--tiny" />
-        </div>
-        <div className="film-hero">
-          <div className="poster skeleton-block" />
-          <div>
-            <span className="skeleton-line skeleton-line--eyebrow" />
-            <span className="skeleton-line skeleton-line--display" />
-            <span className="skeleton-line" style={{ width: "40%" }} />
-            <span className="skeleton-line" style={{ width: "72%", marginTop: 28 }} />
-          </div>
-        </div>
+      <div className="container page">
+        <EmptyState
+          eyebrow="Not found"
+          title="That film isn't on the shelf."
+          body={error ?? "The film may have been removed, or the link is incomplete."}
+          action={
+            <Link to="/browse" className="btn btn--primary">
+              Browse the catalogue
+            </Link>
+          }
+        />
       </div>
     );
   }
 
-  if (error || !film) {
-    return (
-      <div className="state-block state-block--page">
-        <p className="eyebrow">The archive</p>
-        <h1>That film isn’t on the shelf.</h1>
-        <p>{error ?? "The film could not be found."}</p>
-        <div className="action-row">
-          <button type="button" className="btn" onClick={() => setAttempt((value) => value + 1)}>
-            Try again
-          </button>
-          <Link to="/films" className="btn btn--solid">
-            Back to the catalogue
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
-  const { movie, similar } = film;
-  const rating = state.ratings[movie.id] ?? 0;
-  const saved = state.watchlist.includes(movie.id);
-  const predictedVisible = entries.length >= 3 && predicted !== null;
+  const rating = taste.ratings[film.id];
+  const saved = taste.watchlist.includes(film.id);
+  const similar: RowItem[] = picks
+    .map((pick: Pick): RowItem | null => {
+      const similarFilm = byId.get(pick.id);
+      return similarFilm ? { film: similarFilm, pick } : null;
+    })
+    .filter((item): item is RowItem => item !== null);
 
   return (
-    <div className="film">
-      <div className="film__top">
-        <Link to="/films" className="text-link">
-          <ArrowLeftIcon size={14} /> All films
-        </Link>
-        <span className="eyebrow">Film No. {String(movie.id).padStart(4, "0")}</span>
-      </div>
-
-      <article className="film-hero">
-        <div className="film-hero__poster">
-          <Poster movie={movie} />
-          <dl className="film-stats">
-            <div>
-              <dt>Average</dt>
-              <dd>{movie.mean.toFixed(1)}</dd>
-            </div>
-            <div>
-              <dt>Ratings</dt>
-              <dd>{compactNumber(movie.ratings)}</dd>
-            </div>
-            <div>
-              <dt>Year</dt>
-              <dd>{yearLabel(movie.year)}</dd>
-            </div>
-          </dl>
+    <div className="page page--film">
+      <section className="detail-hero container" aria-labelledby="film-title">
+        <div className="detail-hero__media">
+          <FilmBackdrop film={film} />
+          <span className="detail-hero__wash" />
         </div>
-
-        <div className="film-hero__copy">
-          <h1 className="display film-title">{movie.title}</h1>
-          <p className="hero__meta">
-            {movie.year ?? "n.d."} <span>·</span> {movie.genres.join(", ")} <span>·</span>{" "}
-            {fullNumber(movie.ratings)} ratings
-          </p>
-          {movie.tags.length ? (
-            <div className="tag-row">
-              {movie.tags.map((tag) => (
-                <span className="tag" key={tag}>
-                  {tag}
+        <div className="detail-hero__content">
+          <Link to="/browse" className="back-link">
+            <ArrowLeftIcon size={16} /> Back to browse
+          </Link>
+          <div className="detail-hero__layout">
+            <div className="detail-hero__poster">
+              <Poster film={film} size="w500" eager />
+              {explanation && !rating ? <span className="detail-hero__match">{explanation.match}% match</span> : null}
+            </div>
+            <div className="detail-hero__copy">
+              <p className="eyebrow">Film</p>
+              <h1 id="film-title">{film.title}</h1>
+              {film.tagline ? <p className="detail-hero__tagline">“{film.tagline}”</p> : null}
+              <p className="detail-hero__meta">
+                <span>{year(film)}</span>
+                <span>{runtime(film.runtime)}</span>
+                <span>{genreLine(film, 3)}</span>
+                <span className="detail-hero__rating">
+                  <StarIcon size={14} /> {film.voteAverage.toFixed(1)}
+                  <em>({film.voteCount.toLocaleString()})</em>
                 </span>
-              ))}
+              </p>
             </div>
-          ) : null}
+            <div className="detail-hero__details">
+              <p className="detail-hero__overview">{film.overview}</p>
 
-          <div className="film-actions">
-            <div className="rate-panel">
-              <span className="eyebrow">Your rating</span>
-              <Stars
-                value={rating}
-                onChange={(value) => setRating(movie.id, value)}
-                size="lg"
-                label={`Your rating for ${movie.title}`}
-              />
-              <span className="rate-panel__note">
-                {rating ? `You rated this ${rating} / 5` : "Not rated yet"}
-              </span>
+              <div className="detail-hero__actions">
+                <button
+                  type="button"
+                  className={`btn btn--primary ${rating === 1 ? "is-loved" : ""}`}
+                  onClick={() => toggleRating(film, 1)}
+                  aria-pressed={rating === 1}
+                >
+                  <HeartIcon size={18} filled={rating === 1} />
+                  {rating === 1 ? "Loved" : "Love this film"}
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn--secondary ${saved ? "is-saved" : ""}`}
+                  onClick={() => toggleWatchlist(film)}
+                  aria-pressed={saved}
+                >
+                  {saved ? <CheckIcon size={18} /> : <BookmarkIcon size={18} />}
+                  {saved ? "Saved" : "Watchlist"}
+                </button>
+                {film.trailerKey ? (
+                  <button type="button" className="btn btn--secondary" onClick={() => setTrailerOpen(true)}>
+                    <PlayIcon size={16} /> Trailer
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className={`btn btn--ghost ${rating === -1 ? "is-passed" : ""}`}
+                  onClick={() => toggleRating(film, -1)}
+                  aria-pressed={rating === -1}
+                >
+                  <XIcon size={17} /> {rating === -1 ? "Not for me" : "Not interested"}
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              className={`btn ${saved ? "btn--selected" : ""}`}
-              onClick={() => toggleWatchlist(movie.id)}
-              aria-pressed={saved}
-            >
-              <BookmarkIcon filled={saved} size={14} />
-              {saved ? "Saved for later" : "Save for later"}
-            </button>
           </div>
-
-          {predictedVisible ? (
-            <div className="prediction-panel">
-              <span className="eyebrow">For your taste</span>
-              <strong>{predicted.toFixed(1)}</strong>
-              <span className="prediction-panel__of">/ 5 predicted</span>
-              <Link to="/method" className="text-link text-link--quiet">
-                How this is calculated <ArrowRightIcon size={13} />
-              </Link>
-            </div>
-          ) : entries.length < 3 ? (
-            <p className="fine-print">
-              Rate {3 - entries.length} more {3 - entries.length === 1 ? "film" : "films"} to see
-              a prediction for this one.
-            </p>
-          ) : null}
-
-          <p className="film-note">
-            Prediction is a ridge-regression fold-in over the film’s latent
-            factors, not a guess from plot keywords. Your ratings stay in this
-            browser.
-          </p>
-        </div>
-      </article>
-
-      <section className="section">
-        <header className="section-head">
-          <div>
-            <p className="eyebrow">Nearest neighbours</p>
-            <h2 className="section-title">More like this</h2>
-          </div>
-          <span className="section-head__side">{similar.length} films</span>
-        </header>
-        <div className="grid">
-          {similar.map((item) => (
-            <MovieCard key={item.movie.id} movie={item.movie} />
-          ))}
         </div>
       </section>
+
+      <div className="container detail-body">
+        <div className="detail-main">
+          <section className={`fit-card ${rating === 1 ? "fit-card--loved" : rating === -1 ? "fit-card--passed" : ""}`}>
+            <div className="fit-card__head">
+              <div>
+                <p className="eyebrow">Why this fits</p>
+                <h2>
+                  {rating === 1
+                    ? "One of your films."
+                    : rating === -1
+                      ? "Noted — fewer like this."
+                      : explanation
+                        ? "The threads it shares with your taste"
+                        : "Build a little taste first"}
+                </h2>
+              </div>
+              {explanation && !rating ? <span className="fit-card__score">{explanation.match}% match</span> : null}
+            </div>
+            {rating === 1 ? (
+              <p className="fit-card__body">
+                You loved this one, so Matinee will use its genres, mood, and people to find its
+                neighbours. The rest of your feed is already adjusting.
+              </p>
+            ) : rating === -1 ? (
+              <p className="fit-card__body">
+                We&apos;ll show fewer films with this shape. You can undo it any time by tapping
+                “Not for me” again.
+              </p>
+            ) : explanation && explanation.reasons.length ? (
+              <ul className="reasons">
+                {explanation.reasons.map((reason) => (
+                  <li key={reason}>
+                    <CheckIcon size={15} /> {reason}
+                  </li>
+                ))}
+              </ul>
+            ) : explaining ? (
+              <div className="reasons-loading">
+                <Skeleton className="skeleton--line" />
+                <Skeleton className="skeleton--line skeleton--short" />
+              </div>
+            ) : (
+              <div className="fit-card__body">
+                <p>
+                  Love a few films and this space will explain the exact lines between this film and
+                  your taste.
+                </p>
+                <Link to="/" className="text-link">
+                  Pick three films to start
+                </Link>
+              </div>
+            )}
+            {explanation?.because ? (
+              <p className="fit-card__because">
+                <HeartIcon size={14} filled /> Because you loved {explanation.because.title}
+              </p>
+            ) : null}
+          </section>
+
+          <section className="detail-section">
+            <div className="detail-section__head">
+              <div>
+                <p className="eyebrow">The people</p>
+                <h2>Cast &amp; crew</h2>
+              </div>
+            </div>
+            <div className="credits">
+              {film.director ? (
+                <div className="credit">
+                  <span className="credit__role">Director</span>
+                  <span className="credit__name">{film.director}</span>
+                </div>
+              ) : null}
+              {film.cast.slice(0, 6).map((name) => (
+                <div className="credit" key={name}>
+                  <span className="credit__role">Cast</span>
+                  <span className="credit__name">{name}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="detail-section">
+            <div className="detail-section__head">
+              <div>
+                <p className="eyebrow">The details</p>
+                <h2>About this film</h2>
+              </div>
+            </div>
+            <dl className="detail-facts">
+              <div>
+                <dt>Released</dt>
+                <dd>{formatDate(film.releaseDate)}</dd>
+              </div>
+              <div>
+                <dt>Runtime</dt>
+                <dd>{runtime(film.runtime)}</dd>
+              </div>
+              <div>
+                <dt>Language</dt>
+                <dd>{languageName(film.language)}</dd>
+              </div>
+              <div>
+                <dt>Genres</dt>
+                <dd>
+                  {film.genres.map((genre) => (
+                    <Link key={genre} to={`/browse?genre=${encodeURIComponent(genre)}`} className="fact-link">
+                      {genre}
+                    </Link>
+                  ))}
+                </dd>
+              </div>
+            </dl>
+            <a
+              className="tmdb-link"
+              href={`https://www.themoviedb.org/movie/${film.id}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              View on TMDB <ExternalIcon size={14} />
+            </a>
+          </section>
+        </div>
+
+        <aside className="detail-aside">
+          <ProviderBadges film={film} providers={providers} region={taste.region} onRegionChange={setRegion} />
+          <section className="aside-card">
+            <p className="eyebrow">In your library</p>
+            <h2>{rating === 1 ? "Loved" : rating === -1 ? "Passed" : saved ? "Saved for later" : "Not rated yet"}</h2>
+            <p>
+              {rating === 1
+                ? "This film is shaping your recommendations."
+                : rating === -1
+                  ? "This film won't appear in your picks."
+                  : saved
+                    ? "It's in your watchlist, ready when you are."
+                    : "A quick heart helps Matinee understand what you like."}
+            </p>
+            <div className="aside-card__actions">
+              {!rating ? (
+                <button type="button" className="btn btn--primary btn--small" onClick={() => toggleRating(film, 1)}>
+                  <HeartIcon size={16} /> Love this
+                </button>
+              ) : null}
+              {!saved ? (
+                <button type="button" className="btn btn--secondary btn--small" onClick={() => toggleWatchlist(film)}>
+                  <BookmarkIcon size={16} /> Save
+                </button>
+              ) : null}
+            </div>
+          </section>
+        </aside>
+      </div>
+
+      {similar.length ? (
+        <div className="container">
+          <FilmRow title="More like this" subtitle="The nearest neighbours in the catalogue." items={similar} />
+        </div>
+      ) : null}
+
+      <TrailerModal open={trailerOpen} title={film.title} trailerKey={film.trailerKey} onClose={() => setTrailerOpen(false)} />
     </div>
   );
+}
+
+function FilmBackdrop({ film }: { film: Film }) {
+  const src = backdrop(film, "w1280") ?? image(film.posterPath, "w500");
+  if (!src) return null;
+  return <img className="detail-hero__image" src={src} alt="" fetchPriority="high" />;
+}
+
+function FilmSkeleton() {
+  return (
+    <div className="container page">
+      <div className="detail-skeleton">
+        <Skeleton className="skeleton--detail-hero" />
+        <div className="detail-skeleton__row">
+          <Skeleton className="skeleton--poster-large" />
+          <div>
+            <Skeleton className="skeleton--line skeleton--wide" />
+            <Skeleton className="skeleton--line" />
+            <Skeleton className="skeleton--line skeleton--short" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function formatDate(value: string): string {
+  if (!value) return "Unknown";
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" }).format(date);
+}
+
+function languageName(code: string): string {
+  try {
+    return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code.toUpperCase();
+  } catch {
+    return code.toUpperCase();
+  }
 }

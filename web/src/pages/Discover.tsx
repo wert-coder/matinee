@@ -1,231 +1,353 @@
-import { compactNumber, fullNumber } from "../format";
+import { Link, navigate } from "../router";
+import { starterFilms, useCatalogue } from "../catalogue";
+import { backdrop, genreLine, image, runtime, year } from "../format";
 import { useRecommendations } from "../hooks";
-import { ArrowRightIcon, BookmarkIcon } from "../icons";
-import { Link } from "../router";
 import {
-  hasTasteProfile,
-  ratingCount,
-  setRating,
-  toggleWatchlist,
-  useMatinee,
-} from "../store";
-import type { Recommendation } from "../types";
-import { MovieRow } from "../components/MovieRow";
-import { RecommendationCard } from "../components/MovieCard";
+  BookmarkIcon,
+  CheckIcon,
+  HeartIcon,
+  PlayIcon,
+  ShuffleIcon,
+  StarIcon,
+  XIcon,
+} from "../icons";
+import { toggleRating, toggleWatchlist, useTaste, watchlistFilms } from "../store";
+import type { Film, Pick, RecommendationRow } from "../types";
+import { FilmRow, type RowItem } from "../components/FilmRow";
+import { PageSkeleton } from "../components/Skeleton";
 import { Poster } from "../components/Poster";
-import { GridSkeleton } from "../components/Skeleton";
-import { Stars } from "../components/Stars";
-import { Onboarding } from "./Onboarding";
+import { TasteStarter } from "../components/TasteStarter";
+import { EmptyState } from "../components/EmptyState";
 
 export function Discover() {
-  const state = useMatinee();
-  const count = ratingCount(state);
-  const ready = hasTasteProfile(state);
-  const { data, error, updating, retry } = useRecommendations(state, ready);
+  const { catalogue, byId, error: catalogueError } = useCatalogue();
+  const { data, loading, refreshing, error, reload } = useRecommendations();
+  const taste = useTaste();
+  const loves = Object.values(taste.ratings).filter((value) => value === 1).length;
+  const starters = data?.starters?.map((id) => byId.get(id)).filter((film): film is Film => Boolean(film)) ?? [];
+  const fallbackStarters = catalogue ? starterFilms(catalogue, 8) : [];
+  const starterSet = starters.length ? starters : fallbackStarters;
 
-  if (!ready) return <Onboarding />;
-
-  if (error && !data) {
+  if (catalogueError) {
     return (
-      <div className="state-block state-block--page">
-        <p className="eyebrow">Connection</p>
-        <h1>The shortlist didn’t load.</h1>
-        <p>{error}</p>
-        <button type="button" className="btn" onClick={retry}>
-          Try again
-        </button>
-        <Link to="/films" className="text-link">
-          Browse the catalogue meanwhile <ArrowRightIcon size={14} />
-        </Link>
+      <div className="container page">
+        <EmptyState
+          eyebrow="Offline"
+          title="The catalogue didn't load."
+          body="Matinee needs the film catalogue once to get started. Check your connection and try again."
+          action={
+            <button type="button" className="btn btn--primary" onClick={() => window.location.reload()}>
+              Reload Matinee
+            </button>
+          }
+        />
       </div>
     );
   }
 
-  if (!data) {
+  if (!catalogue || (loading && !data)) {
     return (
-      <div className="discover">
-        <div className="hero hero--loading" aria-busy="true">
-          <div>
-            <span className="skeleton-line skeleton-line--eyebrow" />
-            <span className="skeleton-line skeleton-line--display" />
-            <span className="skeleton-line skeleton-line--display skeleton-line--short" />
-            <span className="skeleton-line" style={{ width: "48%" }} />
-          </div>
-          <div className="poster skeleton-block" />
-        </div>
-        <GridSkeleton count={8} />
+      <div className="container page">
+        <PageSkeleton />
       </div>
     );
   }
 
-  const hero = data.picks[0];
-  if (!hero) {
-    return (
-      <div className="state-block state-block--page">
-        <p className="eyebrow">Empty desk</p>
-        <h1>No films survived the filters.</h1>
-        <p>Clear a few ratings or your watchlist, then try again.</p>
-        <Link to="/taste" className="btn">
-          Open your taste profile
-        </Link>
-      </div>
-    );
-  }
+  const heroPick = data?.hero ?? data?.rows[0]?.picks[0] ?? null;
+  const heroFilm = heroPick ? byId.get(heroPick.id) ?? null : null;
+  const rows = (data?.rows ?? [])
+    .map((row) => ({ ...row, items: resolveRow(row, byId) }))
+    .filter((row) => row.items.length >= 2);
 
-  const savedHero = state.watchlist.includes(hero.movie.id);
-  const heroRating = state.ratings[hero.movie.id] ?? 0;
-  const shortlist = data.picks.slice(1, 9);
-  const profile = data.profile;
-  const topGenres = profile.genres.slice(0, 3).map((genre) => genre.name);
-  const decade = profile.decades[0];
+  const watchlist = watchlistFilms(taste);
+  const watchlistRow: RowItem[] = watchlist.slice(0, 12).map((film) => ({ film }));
+  const showStarter = loves < 3;
+
+  function surprise() {
+    const pool = rows[0]?.items ?? [];
+    if (!pool.length) return;
+    const picked = pool[Math.floor(Math.random() * Math.min(pool.length, 12))];
+    if (picked) navigate(`/film/${picked.film.id}`);
+  }
 
   return (
-    <div className="discover">
-      <div className="desk-line">
-        <p className="eyebrow">
-          Shortlist · from {count} {count === 1 ? "rating" : "ratings"}
-        </p>
-        <p className={`desk-line__status ${updating ? "is-live" : ""}`}>
-          {updating ? "Re-scoring the desk" : `Scored now · ${fullNumber(data.picks.length)} picks`}
-        </p>
-        <Link to="/method" className="text-link text-link--quiet">
-          How this works
-        </Link>
-      </div>
+    <div className="page page--discover">
+      {loves > 0 && heroFilm && heroPick ? (
+        <PersonalHero film={heroFilm} pick={heroPick} />
+      ) : (
+        <WelcomeHero films={starterSet} />
+      )}
 
-      <section className="hero" aria-labelledby="hero-title">
-        <div className="hero__copy">
-          <p className="eyebrow hero__eyebrow">No. 01 · Tonight’s first feature</p>
-          <h1
-            id="hero-title"
-            className={`display hero__title ${hero.movie.title.length > 32 ? "is-long" : ""}`}
-          >
-            {hero.movie.title}
-          </h1>
-          <p className="hero__meta">
-            {hero.movie.year ?? "n.d."} <span>·</span> {hero.movie.genres.join(", ")}{" "}
-            <span>·</span> {compactNumber(hero.movie.ratings)} ratings
-          </p>
-          {hero.movie.tags.length ? (
-            <p className="hero__tags">{hero.movie.tags.slice(0, 4).join(" / ")}</p>
-          ) : null}
+      {showStarter ? (
+        <div className="container" id="starter">
+          <TasteStarter films={starterSet} />
+        </div>
+      ) : (
+        <div className="container">
+          <div className="taste-strip">
+            <div className="taste-strip__copy">
+              <span className="taste-strip__icon">
+                <HeartIcon size={16} filled />
+              </span>
+              <div>
+                <p className="eyebrow">
+                  Your taste {refreshing ? <span className="inline-loading">updating</span> : null}
+                </p>
+                <div className="taste-strip__signals">
+                  {tasteSignals(data).map((signal) => (
+                    <span className="signal" key={signal}>
+                      {signal}
+                    </span>
+                  ))}
+                  {!tasteSignals(data).length ? <span>Still taking shape</span> : null}
+                </div>
+              </div>
+            </div>
+            <div className="taste-strip__actions">
+              <button type="button" className="btn btn--ghost btn--small" onClick={surprise}>
+                <ShuffleIcon size={16} /> Surprise me
+              </button>
+              <Link to="/taste" className="text-link">
+                Tune your taste
+              </Link>
+            </div>
+          </div>
+        </div>
+      )}
 
-          <Reason recommendation={hero} topGenre={topGenres[0]} />
-
-          <div className="hero__actions">
-            <Link to={`/film/${hero.movie.id}`} className="btn btn--solid">
-              Read the case <ArrowRightIcon size={15} />
-            </Link>
-            <button
-              type="button"
-              className={`btn ${savedHero ? "btn--selected" : ""}`}
-              onClick={() => toggleWatchlist(hero.movie.id)}
-              aria-pressed={savedHero}
-            >
-              <BookmarkIcon filled={savedHero} size={14} />
-              {savedHero ? "Saved for later" : "Save for later"}
+      {error ? (
+        <div className="container">
+          <div className="inline-error" role="alert">
+            <div>
+              <strong>Your picks didn&apos;t refresh.</strong>
+              <p>{error} The films below are from your last update.</p>
+            </div>
+            <button type="button" className="btn btn--secondary btn--small" onClick={reload}>
+              Try again
             </button>
           </div>
+        </div>
+      ) : null}
 
-          <div className="hero__rate">
-            <span className="eyebrow">Seen it?</span>
-            <Stars
-              value={heroRating}
-              onChange={(value) => setRating(hero.movie.id, value)}
-              size="md"
-              label={`Your rating for ${hero.movie.title}`}
+      <div className="container">
+        {watchlistRow.length ? (
+          <FilmRow
+            title="Your watchlist"
+            subtitle="Saved for the right night."
+            items={watchlistRow}
+            seeAllHref="/watchlist"
+          />
+        ) : null}
+
+        {rows.map((row, index) => (
+          <FilmRow
+            key={row.key}
+            title={row.title}
+            subtitle={row.subtitle}
+            items={row.items}
+            showReason={row.key.startsWith("because")}
+            priority={index === 0}
+          />
+        ))}
+
+        {!rows.length ? (
+          <div className="discover-empty">
+            <EmptyState
+              eyebrow="A blank reel"
+              title="Love a film to start the engine."
+              body="Tap a heart on any film. Matinee will begin building a taste profile and a feed around it immediately."
+              action={
+                <Link to="/browse" className="btn btn--primary">
+                  Find a film
+                </Link>
+              }
             />
-            <span className="hero__rate-note">
-              {heroRating ? `You rated it ${heroRating} / 5` : "Rate it to sharpen the next list"}
-            </span>
           </div>
-        </div>
+        ) : null}
+      </div>
 
-        <div className="hero__poster-wrap">
-          <Link
-            to={`/film/${hero.movie.id}`}
-            className="hero__poster-link"
-            aria-label={`Open ${hero.movie.title}`}
-          >
-            <Poster movie={hero.movie} className="hero__poster" />
-          </Link>
-          <div className="pred-stamp">
-            <span className="pred-stamp__label">Predicted</span>
-            <strong>{hero.predicted.toFixed(1)}</strong>
-            <span className="pred-stamp__of">of 5</span>
-          </div>
-        </div>
-      </section>
-
-      <section className="section">
-        <header className="section-head">
-          <div>
-            <p className="eyebrow">The rest of it</p>
-            <h2 className="section-title">Tonight’s shortlist</h2>
-          </div>
-          <div className="section-head__side">
-            <span>{updating ? "Refreshing" : `${shortlist.length} more films`}</span>
-            <Link to="/method" className="text-link text-link--quiet">
-              Why this order
-            </Link>
-          </div>
-        </header>
-        <div className="grid grid--four">
-          {shortlist.map((pick) => (
-            <RecommendationCard
-              key={pick.movie.id}
-              movie={pick.movie}
-              predicted={pick.predicted}
-            />
-          ))}
-        </div>
-      </section>
-
-      {data.rows.map((row) => (
-        <MovieRow
-          key={row.seed.id}
-          eyebrow={`Because you rated it ${row.seed.rating}★`}
-          title={`More like ${row.seed.title}`}
-          items={row.items.map((movie) => ({ movie }))}
-        />
-      ))}
-
-      <section className="profile-note">
-        <div>
-          <p className="eyebrow">Working profile</p>
-          <p className="profile-note__line">
-            {topGenres.length ? topGenres.join(" · ") : "Still taking shape"}
-            {decade ? ` · mostly ${decade.decade}s` : ""}
-          </p>
-        </div>
-        <div className="profile-note__side">
-          <Link to="/taste" className="text-link">
-            Open the full profile <ArrowRightIcon size={14} />
-          </Link>
-          <span className="fine-print">Ratings are local to this browser.</span>
-        </div>
-      </section>
+      <div className="container">
+        <DiscoveryFooter refreshing={refreshing} onRefresh={reload} />
+      </div>
     </div>
   );
 }
 
-function Reason({ recommendation, topGenre }: { recommendation: Recommendation; topGenre?: string }) {
-  const because = recommendation.because;
-  if (!because) {
-    return (
-      <p className="hero__reason">
-        Built from your strongest genre{topGenre ? `, ${topGenre.toLowerCase()}` : ""}.
-      </p>
-    );
-  }
+function resolveRow(row: RecommendationRow, byId: Map<number, Film>): RowItem[] {
+  return row.picks
+    .map((pick): RowItem | null => {
+      const film = byId.get(pick.id);
+      return film ? { film, pick } : null;
+    })
+    .filter((item): item is RowItem => item !== null);
+}
+
+function tasteSignals(data: ReturnType<typeof useRecommendations>["data"]): string[] {
+  if (!data) return [];
+  const signals = [
+    ...data.taste.genres.slice(0, 2).map((item) => item.name),
+    ...data.taste.keywords.slice(0, 2).map((item) => item.name),
+    ...data.taste.directors.slice(0, 1).map((item) => item.name),
+  ];
+  return [...new Set(signals.filter(Boolean))].slice(0, 5);
+}
+
+function HeroBackdrop({ film }: { film: Film }) {
+  const src = backdrop(film, "w1280") ?? image(film.posterPath, "w500");
   return (
-    <p className="hero__reason">
-      Because you rated{" "}
-      <Link to={`/film/${because.id}`} className="hero__reason-link">
-        {because.title}
-      </Link>{" "}
-      <Stars value={because.rating} readOnly size="sm" />{" "}
-      <span className="hero__reason-note">and the model put this close to it.</span>
-    </p>
+    <>
+      {src ? <img className="hero__backdrop" src={src} alt="" fetchPriority="high" /> : null}
+      <span className="hero__wash" />
+    </>
+  );
+}
+
+function PersonalHero({ film, pick }: { film: Film; pick: Pick }) {
+  const taste = useTaste();
+  const loved = taste.ratings[film.id] === 1;
+  const passed = taste.ratings[film.id] === -1;
+  const saved = taste.watchlist.includes(film.id);
+
+  return (
+    <section className="hero container" aria-labelledby="hero-title">
+      <div className="hero__media">
+        <HeroBackdrop film={film} />
+        <div className="hero__grain" aria-hidden="true" />
+      </div>
+      <div className="hero__content">
+        <div className="hero__eyebrow">
+          <span className="eyebrow">
+            <span className="eyebrow-dot" /> Tonight&apos;s pick
+          </span>
+          <span className="match-pill">{pick.match}% match</span>
+        </div>
+        <h1 className="hero__title" id="hero-title">
+          {film.title}
+        </h1>
+        <p className="hero__meta">
+          <span>{year(film)}</span>
+          <span>{runtime(film.runtime)}</span>
+          <span>{genreLine(film, 3)}</span>
+          <span className="hero__rating">
+            <StarIcon size={13} /> {film.voteAverage.toFixed(1)}
+          </span>
+        </p>
+        <p className="hero__overview">{film.overview}</p>
+        {pick.because ? (
+          <p className="hero__because">
+            <HeartIcon size={15} filled />
+            <span>{pick.because.reason}</span>
+          </p>
+        ) : null}
+        <div className="hero__actions">
+          <Link to={`/film/${film.id}`} className="btn btn--primary">
+            More about this film
+          </Link>
+          <button
+            type="button"
+            className={`btn btn--secondary ${loved ? "is-loved" : ""}`}
+            onClick={() => toggleRating(film, 1)}
+            aria-pressed={loved}
+          >
+            <HeartIcon size={17} filled={loved} /> {loved ? "Loved" : "Love this"}
+          </button>
+          <button
+            type="button"
+            className={`icon-button icon-button--hero ${saved ? "is-saved" : ""}`}
+            onClick={() => toggleWatchlist(film)}
+            aria-label={saved ? `Remove ${film.title} from watchlist` : `Save ${film.title} to watchlist`}
+            aria-pressed={saved}
+          >
+            {saved ? <CheckIcon size={19} /> : <BookmarkIcon size={19} />}
+          </button>
+          {film.trailerKey ? (
+            <Link to={`/film/${film.id}`} className="icon-button icon-button--hero" aria-label={`Watch ${film.title} trailer`}>
+              <PlayIcon size={17} />
+            </Link>
+          ) : null}
+          <button
+            type="button"
+            className={`icon-button icon-button--hero ${passed ? "is-passed" : ""}`}
+            onClick={() => toggleRating(film, -1)}
+            aria-label={passed ? `Remove not-for-me for ${film.title}` : `Not for me`}
+            aria-pressed={passed}
+            title="Not for me"
+          >
+            <XIcon size={18} />
+          </button>
+        </div>
+      </div>
+      <Link to={`/film/${film.id}`} className="hero__poster" aria-label={`Open ${film.title}`}>
+        <Poster film={film} size="w342" eager />
+        <span className="hero__poster-match">{pick.match}%</span>
+      </Link>
+    </section>
+  );
+}
+
+function WelcomeHero({ films }: { films: Film[] }) {
+  const first = films[0];
+  if (!first) return null;
+  const stack = films.slice(0, 3);
+
+  return (
+    <section className="hero hero--welcome container" aria-labelledby="welcome-title">
+      <div className="hero__media">
+        <HeroBackdrop film={first} />
+        <div className="hero__grain" aria-hidden="true" />
+      </div>
+      <div className="hero__content">
+        <p className="eyebrow">
+          <span className="eyebrow-dot" /> A better way to find a film
+        </p>
+        <h1 className="hero__title hero__title--welcome" id="welcome-title">
+          Find something
+          <br />
+          worth staying in for.
+        </h1>
+        <p className="hero__overview hero__overview--welcome">
+          Love a few films. Matinee reads the threads between them — the directors, moods, eras,
+          and strange little details — then builds a feed that gets sharper with every tap.
+        </p>
+        <div className="hero__actions">
+          <a href="#starter" className="btn btn--primary">
+            Pick three films
+          </a>
+          <Link to="/browse" className="btn btn--secondary">
+            Browse everything
+          </Link>
+        </div>
+        <p className="hero__fine">No quiz. No account required. Just films.</p>
+      </div>
+      <div className="hero__stack" aria-label="A few films to start with">
+        <p className="hero__stack-label">Start with one of these</p>
+        <div className="hero__stack-posters">
+          {stack.map((film, index) => (
+            <Link
+              to={`/film/${film.id}`}
+              className={`hero__stack-poster hero__stack-poster--${index}`}
+              key={film.id}
+              aria-label={`Open ${film.title}`}
+            >
+              <Poster film={film} size="w342" eager={index === 0} />
+            </Link>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function DiscoveryFooter({ refreshing, onRefresh }: { refreshing: boolean; onRefresh: () => void }) {
+  return (
+    <div className="discovery-footer">
+      <p>
+        Your feed is built from your ratings, not from what everyone else is watching. Tap a heart
+        or an <XIcon size={12} /> to change it.
+      </p>
+      <button type="button" className="text-link" onClick={onRefresh} disabled={refreshing}>
+        {refreshing ? "Refreshing…" : "Refresh picks"}
+      </button>
+    </div>
   );
 }

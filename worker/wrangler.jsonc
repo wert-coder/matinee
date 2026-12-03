@@ -8,6 +8,13 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application"
   },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "matinee-db",
+      "database_id": "0d07372e-4402-4c7c-a4b1-8c90b937127f"
+    }
+  ],
   "observability": {
     "enabled": true
   }
