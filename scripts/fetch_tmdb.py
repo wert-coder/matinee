@@ -3,10 +3,11 @@
 
 Run from the repository root:
 
-    set -a; source .dev.vars; set +a
-    .venv/bin/python scripts/fetch_tmdb.py
+    npm run catalogue
+    # or: python3 scripts/fetch_tmdb.py
 
-The output is a static, compact catalogue used by both the Worker and the web
+TMDB_TOKEN is read from worker/.dev.vars, .dev.vars, or the environment. The
+output is a static, compact catalogue used by both the Worker and the web
 client. It deliberately contains only released films with real poster art.
 """
 
