@@ -22,6 +22,11 @@ export function useRecommendations() {
     [taste.ratings],
   );
 
+  const watchlistKey = useMemo(
+    () => [...taste.watchlist].sort((a, b) => a - b).join(","),
+    [taste.watchlist],
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     const delay = first.current ? 0 : 220;
@@ -52,9 +57,9 @@ export function useRecommendations() {
       window.clearTimeout(timer);
       controller.abort();
     };
-    // The rating key is the actual dependency; the snapshot object changes on every save.
+    // The keys are the actual dependencies; the snapshot object changes on every save.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ratingKey, taste.region, nonce]);
+  }, [ratingKey, watchlistKey, taste.region, nonce]);
 
   return {
     data,

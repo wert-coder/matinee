@@ -108,11 +108,11 @@ export function Taste() {
           <EmptyState
             eyebrow="A clean slate"
             title="Your taste is still a rumour."
-            body="Love a few films and this page becomes a portrait of what you gravitate toward — the genres, people, eras, and odd little fixations."
+            body="Love a film and this page becomes a portrait of what you gravitate toward — the genres, people, eras, and odd little fixations."
             icon={<HeartIcon size={28} />}
             action={
               <Link to="/" className="btn btn--primary">
-                Pick three films
+                Find your first film
               </Link>
             }
           />

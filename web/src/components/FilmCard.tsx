@@ -75,7 +75,9 @@ export function FilmCard({ film, pick, showReason = false, priority = false }: P
             <XIcon size={16} />
           </button>
         </div>
-        {pick && hasTaste ? <span className="film-card__match">{pick.match}% match</span> : null}
+        {pick && hasTaste && pick.match > 0 ? (
+          <span className="film-card__match">{pick.match}% match</span>
+        ) : null}
         {rating === -1 ? (
           <span className="film-card__status">
             <XIcon size={12} /> Not for me

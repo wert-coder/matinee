@@ -78,7 +78,9 @@ export function Film({ id }: { id: number }) {
           <div className="detail-hero__layout">
             <div className="detail-hero__poster">
               <Poster film={film} size="w500" eager />
-              {explanation && !rating ? <span className="detail-hero__match">{explanation.match}% match</span> : null}
+              {explanation && explanation.match > 0 && !rating ? (
+                <span className="detail-hero__match">{explanation.match}% match</span>
+              ) : null}
             </div>
             <div className="detail-hero__copy">
               <p className="eyebrow">Film</p>
@@ -151,7 +153,9 @@ export function Film({ id }: { id: number }) {
                         : "Build a little taste first"}
                 </h2>
               </div>
-              {explanation && !rating ? <span className="fit-card__score">{explanation.match}% match</span> : null}
+              {explanation && explanation.match > 0 && !rating ? (
+                <span className="fit-card__score">{explanation.match}% match</span>
+              ) : null}
             </div>
             {rating === 1 ? (
               <p className="fit-card__body">
@@ -179,11 +183,11 @@ export function Film({ id }: { id: number }) {
             ) : (
               <div className="fit-card__body">
                 <p>
-                  Love a few films and this space will explain the exact lines between this film and
-                  your taste.
+                  Love a film and this space will explain the exact lines between this film and your
+                  taste.
                 </p>
                 <Link to="/" className="text-link">
-                  Pick three films to start
+                  Find your first film
                 </Link>
               </div>
             )}

@@ -11,7 +11,7 @@ import {
   StarIcon,
   XIcon,
 } from "../icons";
-import { toggleRating, toggleWatchlist, useTaste, watchlistFilms } from "../store";
+import { likedFilms, toggleRating, toggleWatchlist, useTaste, watchlistFilms } from "../store";
 import type { Film, Pick, RecommendationRow } from "../types";
 import { FilmRow, type RowItem } from "../components/FilmRow";
 import { PageSkeleton } from "../components/Skeleton";
@@ -53,15 +53,19 @@ export function Discover() {
     );
   }
 
-  const heroPick = data?.hero ?? data?.rows[0]?.picks[0] ?? null;
+  const heroPick = data?.hero && data.hero.match > 0 ? data.hero : null;
   const heroFilm = heroPick ? byId.get(heroPick.id) ?? null : null;
   const rows = (data?.rows ?? [])
     .map((row) => ({ ...row, items: resolveRow(row, byId) }))
     .filter((row) => row.items.length >= 2);
+  const hasPersonal = rows.some((row) =>
+    row.picks.some((pick) => pick.match > 0),
+  );
+  const firstLove = likedFilms(taste)[0] ?? null;
 
   const watchlist = watchlistFilms(taste);
   const watchlistRow: RowItem[] = watchlist.slice(0, 12).map((film) => ({ film }));
-  const showStarter = loves < 3;
+  const showStarter = loves === 0;
 
   function surprise() {
     const pool = rows[0]?.items ?? [];
@@ -74,9 +78,9 @@ export function Discover() {
     <div className="page page--discover">
       {loves > 0 && heroFilm && heroPick ? (
         <PersonalHero film={heroFilm} pick={heroPick} />
-      ) : (
+      ) : loves === 0 ? (
         <WelcomeHero films={starterSet} />
-      )}
+      ) : null}
 
       {showStarter ? (
         <div className="container" id="starter">
@@ -115,6 +119,12 @@ export function Discover() {
         </div>
       )}
 
+      {loves > 0 && !heroFilm && !hasPersonal && firstLove ? (
+        <div className="container">
+          <TasteNote film={firstLove} loves={loves} />
+        </div>
+      ) : null}
+
       {error ? (
         <div className="container">
           <div className="inline-error" role="alert">
@@ -145,7 +155,12 @@ export function Discover() {
             title={row.title}
             subtitle={row.subtitle}
             items={row.items}
-            showReason={row.key.startsWith("because")}
+            showReason={row.picks.some((pick) => pick.match > 0 && Boolean(pick.because))}
+            note={
+              row.picks.length === 2 && row.picks.some((pick) => pick.match > 0)
+                ? "Only two films in the catalogue share strong enough evidence with this one. Love another film to widen the net."
+                : undefined
+            }
             priority={index === 0}
           />
         ))}
@@ -285,6 +300,24 @@ function PersonalHero({ film, pick }: { film: Film; pick: Pick }) {
   );
 }
 
+function TasteNote({ film, loves }: { film: Film; loves: number }) {
+  return (
+    <div className="taste-note">
+      <div>
+        <p className="eyebrow">Taste noted</p>
+        <p>
+          Nothing in the catalogue shares enough evidence with{" "}
+          <strong>{loves === 1 ? film.title : "the films you love"}</strong> yet. Love
+          another film to widen the net — for now, here&apos;s the wider shelf.
+        </p>
+      </div>
+      <Link to="/browse" className="btn btn--secondary btn--small">
+        Browse films
+      </Link>
+    </div>
+  );
+}
+
 function WelcomeHero({ films }: { films: Film[] }) {
   const first = films[0];
   if (!first) return null;
@@ -306,18 +339,19 @@ function WelcomeHero({ films }: { films: Film[] }) {
           worth staying in for.
         </h1>
         <p className="hero__overview hero__overview--welcome">
-          Love a few films. Matinee reads the threads between them — the directors, moods, eras,
-          and strange little details — then builds a feed that gets sharper with every tap.
+          Love one film. Matinee reads the threads between it and everything else — the directors,
+          moods, eras, and strange little details — then builds a feed that gets sharper with every
+          tap.
         </p>
         <div className="hero__actions">
           <a href="#starter" className="btn btn--primary">
-            Pick three films
+            Find your first film
           </a>
           <Link to="/browse" className="btn btn--secondary">
             Browse everything
           </Link>
         </div>
-        <p className="hero__fine">No quiz. No account required. Just films.</p>
+        <p className="hero__fine">No quiz. No account required. One heart is enough.</p>
       </div>
       <div className="hero__stack" aria-label="A few films to start with">
         <p className="hero__stack-label">Start with one of these</p>
