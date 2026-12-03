@@ -1,0 +1,36 @@
+{
+  "name": "matinee",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A private, local-first film recommendation desk.",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c yellow,cyan \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:web": "vite",
+    "dev:api": "wrangler dev -c worker/wrangler.dev.jsonc --port 8787",
+    "build": "npm run check && vite build",
+    "check": "tsc -p tsconfig.json --noEmit && tsc -p worker/tsconfig.json --noEmit",
+    "preview": "vite preview",
+    "deploy": "npm run build && wrangler deploy -c worker/wrangler.jsonc",
+    "model": "make -C ml",
+    "screens": "node scripts/screens.mjs"
+  },
+  "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.2.7",
+    "@fontsource/instrument-serif": "^5.2.6",
+    "@fontsource/inter": "^5.2.6",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.1",
+    "concurrently": "^9.2.1",
+    "playwright": "^1.57.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.4",
+    "wrangler": "^4.51.0"
+  }
+}
