@@ -308,7 +308,8 @@ function TasteNote({ film, loves }: { film: Film; loves: number }) {
         <p>
           Nothing in the catalogue shares enough evidence with{" "}
           <strong>{loves === 1 ? film.title : "the films you love"}</strong> yet. Love
-          another film to widen the net — for now, here&apos;s the wider shelf.
+          another film to widen the net — for now, here&apos;s an editorial shelf to
+          browse.
         </p>
       </div>
       <Link to="/browse" className="btn btn--secondary btn--small">
