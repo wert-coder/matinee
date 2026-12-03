@@ -1,35 +1,27 @@
-export function PosterSkeleton() {
-  return (
-    <div className="card card--skeleton" aria-hidden="true">
-      <div className="poster skeleton-block" />
-      <div className="card__tools">
-        <span className="skeleton-line skeleton-line--short" />
-        <span className="skeleton-line skeleton-line--tiny" />
-      </div>
-    </div>
-  );
+export function Skeleton({ className = "" }: { className?: string }) {
+  return <span className={`skeleton ${className}`} aria-hidden="true" />;
 }
 
-export function GridSkeleton({ count = 8 }: { count?: number }) {
+export function RowSkeleton({ cards = 6 }: { cards?: number }) {
   return (
-    <div className="grid" aria-busy="true" aria-label="Loading films">
-      {Array.from({ length: count }, (_, index) => (
-        <PosterSkeleton key={index} />
+    <div className="row-skeleton" aria-hidden="true">
+      {Array.from({ length: cards }, (_, index) => (
+        <div className="row-skeleton__item" key={index}>
+          <Skeleton className="skeleton--poster" />
+          <Skeleton className="skeleton--line" />
+          <Skeleton className="skeleton--line skeleton--short" />
+        </div>
       ))}
     </div>
   );
 }
 
-export function LoadingBlock({ lines = 3 }: { lines?: number }) {
+export function PageSkeleton() {
   return (
-    <div className="loading-block" aria-busy="true" aria-label="Loading">
-      {Array.from({ length: lines }, (_, index) => (
-        <span
-          key={index}
-          className="skeleton-line"
-          style={{ width: `${index === lines - 1 ? 62 : 100}%` }}
-        />
-      ))}
+    <div className="page-skeleton" aria-hidden="true">
+      <Skeleton className="skeleton--hero" />
+      <RowSkeleton />
+      <RowSkeleton />
     </div>
   );
 }

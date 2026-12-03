@@ -1,121 +1,173 @@
 # Matinee
 
-A private film desk. Rate a handful of films you love; Matinee folds those
-ratings into a 128-dimensional taste profile and ranks the MovieLens catalogue
-against it.
+Film discovery that learns from what you love.
 
-No accounts, no analytics, no chat box. Ratings and the watchlist live in the
-browser; the recommendation endpoint is stateless.
+Love a few films and Matinee builds a current, personal feed: real posters, a plain-language
+reason for every pick, and where to stream it. No quiz, no chatbot, no five-film gate.
 
-- **ML:** biased matrix factorisation over 25M MovieLens ratings, with a
-  fold-in ridge regression for new viewers and a small learned ranking blend.
-- **Serving:** one Cloudflare Worker + Workers Assets. The model is quantised
-  to int8 and loaded once per isolate.
-- **UI:** React, TypeScript, hand-written CSS, self-hosted type. Poster plates
-  are generated deterministically from film metadata.
+**Live:** [matinee.wert-coder.workers.dev](https://matinee.wert-coder.workers.dev)
 
-> **Live:** [matinee.wert-coder.workers.dev](https://matinee.wert-coder.workers.dev)
+![Matinee Discover](docs/01-discover.png)
 
-## How it works
+## What it does
 
-1. `ml/prepare.py` filters MovieLens 25M to films with ≥100 ratings and viewers
-   with ≥10 ratings, cleans titles, picks genome tags, and makes a time-based
-   per-viewer split (last rating = test, second-last = validation).
-2. `ml/train.py` fits regularised user/item biases, factorises the residual
-   matrix with a randomised SVD (128 factors), tunes the ranking blend on the
-   validation split, evaluates on a disjoint group of test viewers, then
-   refits on all interactions.
-3. The item factors are quantised to int8 and exported with a per-dimension
-   scale, the ridge inverse, item biases, a compact catalogue, and metadata.
-4. The Worker parses those artifacts, folds in the viewer's ratings at request
-   time, and scores the catalogue. Nothing is stored server-side.
+- **Starts instantly.** Guest mode works from the first heart. Three loved films are enough to
+  give the feed a direction; every tap after that sharpens it.
+- **Responds visibly.** Love, “Not for me,” and the watchlist all change the next feed. The
+  reason under a pick names the actual signal it shares with a film you loved.
+- **Uses a current catalogue.** Recommendations come from TMDB, not a frozen research dataset.
+  The bundled catalogue currently holds 1,808 released films, including recent releases.
+- **Shows the whole decision.** Every film page has a match score, shared signals, cast and crew,
+  trailer, and streaming options for eight regions.
+- **Keeps accounts optional.** Guests stay in `localStorage`. An email/password account syncs
+  ratings and the watchlist through Cloudflare D1.
 
-Evaluation protocol: one held-out positive per viewer ranked against every
-unseen film in the catalogue (10,326 candidates), exactly as serving does.
-The validation split chose the blend weights on 1,000 viewers; the test users
-were a disjoint group of 2,000.
+![The shape of your taste](docs/04-taste.png)
 
-| Ranker | NDCG@10 | Hit@10 | MRR@10 |
-| --- | ---: | ---: | ---: |
-| Matinee blend | **0.0247** | **4.65%** | **0.0181** |
-| Collaborative only | 0.0235 | 4.35% | 0.0174 |
-| Popularity baseline | 0.0236 | 4.45% | 0.0172 |
+## How recommendations work
 
-Leave-one-out ranking over a frozen 2019 catalogue is a proxy, not a promise:
-consensus films are easier to hit than a real evening's choice. Still, the
-blend beats both baselines on the disjoint test group, and its weights came
-from validation alone.
+Matinee is a content-based recommender with a legible scoring path.
 
-![Discover](docs/02-discover.png)
+1. **A film becomes weighted signals.** Genres, keywords, director, principal cast, decade,
+   language, and runtime bucket. Rare signals carry more weight through an IDF term, and the
+   signal type itself has a weight: director 1.8, keyword 1.2, genre 1.0, cast 0.85, decade 0.6,
+   language 0.5, runtime 0.35.
+2. **Your taste becomes a vector.** Loved films add their signal vectors; passed films subtract
+   42% of theirs. The result is normalised, so the profile is about direction rather than volume.
+3. **Each candidate is scored.** 70% cosine fit with the taste vector, 14% Bayesian rating
+   quality, 10% freshness, 6% popularity. With no ratings yet, the feed falls back to quality,
+   freshness, and popularity only.
+4. **Rows have rules.** “More like …” rows follow one loved film; general rows require a minimum
+   cosine and an established audience signal. Near-duplicates are removed, and rows limit repeats
+   from the same director.
+5. **Reasons are generated from shared evidence.** Director, genre, cast, keyword, language,
+   decade, and runtime are checked in that order. Generic “English-language” and runtime reasons
+   are suppressed. The film page explains the profile fit in the same language.
+
+There is no collaborative filtering and no “people like you” layer. The only behavioural input
+is the ratings and watchlist you create.
+
 ## Stack
 
 | Layer | Choice |
 | --- | --- |
-| Model | NumPy / SciPy randomised SVD, explicit-feedback matrix factorisation |
-| API | Cloudflare Worker, TypeScript, Workers Assets |
 | Web | React 19, Vite, TypeScript, hand-written CSS |
-| Type | Instrument Serif, Inter, IBM Plex Mono via Fontsource |
-| Data | [MovieLens 25M](https://grouplens.org/datasets/movielens/25m/) |
+| API | Cloudflare Worker, Workers Assets, TypeScript |
+| Accounts | Cloudflare D1, cookie sessions, PBKDF2 password hashes |
+| Catalogue | TMDB API, with JustWatch availability supplied through TMDB |
+| Type | Instrument Sans, Inter, IBM Plex Mono via Fontsource |
 
 ## Local development
 
-Requirements: Node 24+, Python 3.12+, `make`, and about 2 GB of free disk for
-the dataset and processed splits.
+Requirements: Node 24+, npm, and Python 3.10+ only if you want to rebuild the catalogue.
 
 ```bash
 npm install
-python3 -m venv .venv
-.venv/bin/pip install -r ml/requirements.txt
-
-# 1. Download ~262 MB of MovieLens data (parallel, resumable)
-./scripts/fetch-data.sh
-
-# 2. Build catalog/splits, then train and export the model
-make -C ml prepare
-make -C ml train
-
-# 3. Run the Worker API and Vite together
+cp .dev.vars.example worker/.dev.vars   # add a TMDB API read token
+npm run db:local                         # create the local D1 tables
 npm run dev
 ```
 
-The app is at `http://localhost:5173`; the API proxies to
-`http://127.0.0.1:8787`.
+`npm run dev` builds the production bundle and starts:
 
-`scripts/mock-model.py` writes a tiny synthetic model if you only want to work
-on the interface without downloading the dataset. It is overwritten by a real
-training run.
+- the Worker API on `http://127.0.0.1:8787`, serving the built SPA and all deep links;
+- Vite on `http://localhost:5173` with hot reload and an `/api` proxy.
+
+Use port 5173 while editing the interface, or port 8787 to test the same bundle that deploys.
+The TMDB token is only needed for live search, films outside the bundled catalogue, and catalogue
+refreshes. Guest ratings, browsing, and recommendations work without it.
 
 ### Useful commands
 
 ```bash
-npm run check   # typecheck web + worker
-npm run build   # typecheck and production build to dist/
-npm run deploy  # build and deploy with Wrangler
+npm run check       # typecheck the web app and Worker
+npm run build       # typecheck and build to dist/
+npm run db:local    # apply worker/schema.sql to local D1
+npm run screens     # regenerate docs screenshots (run the app first)
+npm run catalogue   # rebuild web/public/data/catalogue.json from TMDB
+```
+
+## The catalogue
+
+`scripts/fetch_tmdb.py` collects weekly trends, popular and top-rated pages, now-playing and
+upcoming releases, and a broad discover sweep. For each film it pulls details, credits, keywords,
+trailer, and watch providers for US, GB, CA, AU, IN, DE, FR, JP. The output is a compact static
+JSON file used by the Worker and the web client. The last build produced 1,808 films with zero
+errors at about 2.4 MB.
+
+The app does not need TMDB at runtime for the bundled catalogue. Live TMDB is used as a fallback
+for search results and film pages outside the catalogue.
+
+Refresh it with:
+
+```bash
+npm run catalogue
+npm run build
+```
+
+Streaming availability changes often; rebuild the catalogue when “where to watch” matters.
+
+## Accounts and data
+
+Guest state lives under `matinee.v2` in `localStorage`. Creating an account merges the guest
+ratings and watchlist into D1, then restores them with a signed session cookie. Passwords are
+hashed with PBKDF2-SHA256 and a per-user salt. There is no email verification, analytics, or
+advertising script.
+
+The schema is in [`worker/schema.sql`](worker/schema.sql):
+
+```bash
+npm run db:local    # local development
+npm run db:remote   # production D1
 ```
 
 ## Deploying
 
-The Worker and static assets deploy together. The live instance is at
-[matinee.wert-coder.workers.dev](https://matinee.wert-coder.workers.dev).
+The Worker and static assets deploy together.
 
 ```bash
 npx wrangler login
-npx wrangler deploy -c worker/wrangler.jsonc
+npm run db:remote
+
+npx wrangler secret put TMDB_TOKEN -c worker/wrangler.jsonc
+npm run deploy
 ```
 
-The model artifacts are committed under `web/public/model/`, so a fresh clone
-can deploy without retraining. For automatic deployment from GitHub, add
-`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository secrets. The
-deploy workflow skips gracefully when they are absent.
+If you create a new D1 database, update `database_id` in `worker/wrangler.jsonc` first.
+
+The GitHub Actions workflow runs typecheck and build, applies the idempotent D1 schema, syncs an
+optional TMDB token, then deploys with Wrangler. Add these repository secrets to enable it:
+
+- `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_ACCOUNT_ID`
+- `TMDB_TOKEN` (optional, enables live TMDB fallback)
+
+Without the Cloudflare secrets the workflow stops after the build and skips deployment.
+
+## Project layout
+
+```text
+web/src/              React app, store, pages, components, styles
+web/public/data/      Bundled catalogue and metadata
+worker/src/           API routes, recommender, D1 auth
+worker/schema.sql     D1 tables and indexes
+scripts/              TMDB catalogue builder, social card, screenshots
+docs/                 Product screenshots used by this README
+```
+
+## More screens
+
+| Browse | Film |
+| --- | --- |
+| ![Browse](docs/02-browse.png) | ![Film detail](docs/03-film.png) |
+
+| Mobile discover | Mobile film |
+| --- | --- |
+| ![Mobile discover](docs/08-mobile-discover.png) | ![Mobile film](docs/09-mobile-film.png) |
 
 ## Data and licence
 
-Code is MIT licensed. The ratings, film metadata and genome tags come from
-GroupLens Research's MovieLens 25M dataset and remain subject to its
-non-commercial usage terms. The trained factor artifacts are included only to
-make this demonstration deployable. Matinee is not affiliated with GroupLens,
-MovieLens or any streaming service.
-
-Poster art is intentionally absent: each film gets a generated typographic
-plate, so the catalogue never depends on an image CDN and never breaks on a
-missing poster.
+Code is MIT licensed. Film metadata, posters, and streaming availability come from
+[TMDB](https://www.themoviedb.org/) and JustWatch via TMDB. This product uses the TMDB API but is
+not endorsed or certified by TMDB. Poster art remains the property of the respective rights
+holders. Matinee is not affiliated with TMDB, JustWatch, or any streaming service.

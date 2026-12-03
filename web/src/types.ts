@@ -1,100 +1,145 @@
-export interface Movie {
+export type RatingValue = 1 | -1;
+
+export interface Film {
   id: number;
   title: string;
   year: number | null;
+  releaseDate: string;
+  runtime: number;
+  overview: string;
+  tagline: string;
   genres: string[];
-  tags: string[];
-  ratings: number;
-  mean: number;
+  keywords: string[];
+  director: string | null;
+  cast: string[];
+  language: string;
+  voteAverage: number;
+  voteCount: number;
   popularity: number;
+  posterPath: string | null;
+  backdropPath: string | null;
+  trailerKey: string | null;
+  watch: Record<string, WatchEntry>;
 }
 
-export interface RatingEntry {
-  id: number;
-  rating: number;
+export interface WatchEntry {
+  f?: number[];
+  r?: number[];
+  b?: number[];
+}
+
+export interface Provider {
+  n: string;
+  l: string | null;
+}
+
+export interface Catalogue {
+  generatedAt: string;
+  region: string;
+  regions: string[];
+  imageBase: string;
+  providers: Record<number, Provider>;
+  count: number;
+  films: Film[];
 }
 
 export interface Because {
   id: number;
   title: string;
-  year: number | null;
-  rating: number;
+  reason: string;
 }
 
-export interface Recommendation {
-  movie: Movie;
-  predicted: number;
+export interface Pick {
+  id: number;
+  score: number;
+  match: number;
   because: Because | null;
+  signals: string[];
+}
+
+export interface Signal {
+  name: string;
+  count: number;
+}
+
+export interface TasteProfile {
+  count: number;
+  loves: number;
+  passes: number;
+  genres: Signal[];
+  keywords: Signal[];
+  directors: Signal[];
+  decades: Signal[];
+  updatedAt: string | null;
 }
 
 export interface RecommendationRow {
-  seed: Because;
-  items: Movie[];
+  key: string;
+  title: string;
+  subtitle: string | null;
+  picks: Pick[];
 }
 
-export interface Profile {
-  count: number;
-  mean: number;
-  genres: { name: string; affinity: number; count: number }[];
-  decades: { decade: number; count: number }[];
-  topRated: Movie[];
-  watched: number;
-}
-
-export interface RecommendResponse {
-  profile: Profile;
-  picks: Recommendation[];
+export interface RecommendationResponse {
+  taste: TasteProfile;
+  hero: Pick | null;
   rows: RecommendationRow[];
+  starters: number[];
+  generatedAt: string;
 }
 
-export interface MovieListResponse {
-  items: Movie[];
-  total: number;
-  offset: number;
-  limit: number;
-  hasMore: boolean;
+export interface SearchResult {
+  id: number;
+  title: string;
+  year: number | null;
+  posterPath: string | null;
+  overview: string;
+  voteAverage: number;
+  voteCount: number;
+  genres: string[];
+  inCatalogue: boolean;
 }
 
-export interface SimilarItem {
-  movie: Movie;
-  similarity: number;
+export interface SearchResponse {
+  results: SearchResult[];
+  query: string;
 }
 
 export interface FilmResponse {
-  movie: Movie;
-  similar: SimilarItem[];
-  model: { factors: number; meanRating: number };
+  film: Film;
+  providers: Record<number, Provider>;
+  inCatalogue: boolean;
 }
 
-export interface Meta {
-  built: string;
-  dataset: {
-    name: string;
-    ratings: number;
-    users: number;
-    films: number;
-    sparsity: number;
-    source: string;
-  };
-  model: {
-    kind: string;
-    factors: number;
-    lambdaP: number;
-    lambdaU: number;
-    lambdaI: number;
-    mu: number;
-    weights: { quality: number; genre: number; popularity: number };
-    quantisation: string;
-  };
-  evaluation: {
-    protocol: { split: string; candidates: string; users: number; testUsers: number };
-    test: Record<string, { ndcg10: number; hr10: number; mrr10: number }>;
-  };
-  genres: string[];
-  films: number;
+export interface ExplainResponse {
+  match: number;
+  reasons: string[];
+  because: Because | null;
 }
 
-export interface Prediction {
-  id: number;
-  predicted: number;
+export interface SimilarResponse {
+  picks: Pick[];
 }
+
+export interface User {
+  id: string;
+  email: string;
+}
+
+export interface ServerRating {
+  film: Film;
+  value: RatingValue;
+}
+
+export interface ServerState {
+  user: User | null;
+  ratings: ServerRating[];
+  watchlist: Film[];
+}
+
+export interface GuestPayload {
+  ratings: ServerRating[];
+  watchlist: Film[];
+}
+
+export interface AuthResponse extends ServerState {}

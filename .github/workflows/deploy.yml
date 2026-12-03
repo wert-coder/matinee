@@ -18,6 +18,7 @@ jobs:
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      TMDB_TOKEN: ${{ secrets.TMDB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -36,6 +37,19 @@ jobs:
             echo "Cloudflare secrets are not configured; skipping deploy."
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Apply D1 schema
+        if: steps.credentials.outputs.ready == 'true'
+        run: npx wrangler d1 execute matinee-db --remote --file=worker/schema.sql -c worker/wrangler.jsonc
+
+      - name: Sync TMDB token
+        if: steps.credentials.outputs.ready == 'true'
+        run: |
+          if [ -n "$TMDB_TOKEN" ]; then
+            printf '%s' "$TMDB_TOKEN" | npx wrangler secret put TMDB_TOKEN -c worker/wrangler.jsonc
+          else
+            echo "TMDB_TOKEN is not configured; live TMDB fallback will be disabled."
           fi
 
       - name: Deploy Worker

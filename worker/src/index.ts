@@ -1,97 +1,81 @@
 /// <reference types="@cloudflare/workers-types" />
 
+import { parseFilm, parseFilmList, parseIdList } from "./film";
+import { Recommender } from "./recommender";
+import type {
+  Catalogue,
+  Film,
+  FilmResponse,
+  Provider,
+  SearchResponse,
+  SearchResult,
+  ServerRating,
+  ServerState,
+  WatchEntry,
+} from "./types";
+
 interface Env {
   ASSETS: Fetcher;
+  DB: D1Database;
+  TMDB_TOKEN?: string;
 }
 
-interface RawMovie {
-  i: number;
-  t: string;
-  y: number | null;
-  g: number[];
-  n: number;
-  m: number;
-  p: number;
-  tg: string[];
+interface SessionUser {
+  id: string;
+  email: string;
+  tokenHash: string;
 }
 
-interface Movie {
-  id: number;
-  title: string;
-  year: number | null;
-  genres: string[];
-  tags: string[];
-  ratings: number;
-  mean: number;
-  popularity: number;
+interface SessionRow {
+  user_id: string;
+  email: string;
+  expires_at: string;
 }
 
-interface ParsedRating {
-  idx: number;
-  id: number;
-  rating: number;
+interface RatingRow {
+  film_json: string;
+  value: number;
 }
 
-interface Meta {
-  built: string;
-  dataset: {
-    name: string;
-    ratings: number;
-    users: number;
-    films: number;
-    sparsity: number;
-    source: string;
-  };
-  model: {
-    kind: string;
-    factors: number;
-    lambdaP: number;
-    lambdaU: number;
-    lambdaI: number;
-    mu: number;
-    weights: { quality: number; genre: number; popularity: number };
-    quantisation: string;
-  };
-  evaluation: {
-    protocol: { split: string; candidates: string; users: number; testUsers: number };
-    test: Record<string, { ndcg10: number; hr10: number; mrr10: number }>;
-  };
-  genres: string[];
-  artifacts: { model: string; catalog: string };
+interface WatchlistRow {
+  film_json: string;
 }
 
-interface Model {
-  meta: Meta;
-  raw: RawMovie[];
-  movies: Movie[];
-  byId: Map<number, number>;
-  searchText: string[];
-  dim: number;
-  count: number;
-  factors: Int8Array;
-  scales: Float32Array;
-  inv: Float32Array;
-  bias: Float32Array;
-  biasMean: number;
-  biasStd: number;
-  norms: Float32Array;
-  mu: number;
-  lambdaP: number;
-  lambdaU: number;
-  weights: { quality: number; genre: number; popularity: number };
-  genres: string[];
-  sortedPopular: Int32Array;
-  sortedRating: Int32Array;
-  sortedYear: Int32Array;
-  sortedTitle: Int32Array;
-  titlesLower: string[];
+interface GuestBody {
+  guest?: unknown;
 }
 
-const MODEL_ROOT = "/model";
-const MAX_RATINGS = 1000;
-const MAX_BODY_BYTES = 64 * 1024;
+const COOKIE_NAME = "matinee_session";
+const SESSION_SECONDS = 60 * 60 * 24 * 60;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const REGION_SET = new Set(["US", "GB", "CA", "AU", "IN", "DE", "FR", "JP"]);
 
-let modelPromise: Promise<Model> | null = null;
+const TMDB_GENRES: Record<number, string> = {
+  28: "Action",
+  12: "Adventure",
+  16: "Animation",
+  35: "Comedy",
+  80: "Crime",
+  99: "Documentary",
+  18: "Drama",
+  10751: "Family",
+  14: "Fantasy",
+  36: "History",
+  27: "Horror",
+  10402: "Music",
+  9648: "Mystery",
+  10749: "Romance",
+  878: "Science Fiction",
+  10770: "TV Movie",
+  53: "Thriller",
+  10752: "War",
+  37: "Western",
+};
+
+let cataloguePromise: Promise<Catalogue> | null = null;
+let recommenderPromise: Promise<Recommender> | null = null;
+const detailCache = new Map<number, FilmResponse>();
+const DETAIL_CACHE_LIMIT = 80;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -104,9 +88,9 @@ export default {
     try {
       return await handleApi(request, env, url);
     } catch (error) {
-      console.error("api failure", error);
+      console.error("matinee api failure", error);
       return json(
-        { error: "The recommendation engine failed to load. Try again." },
+        { error: "Something went wrong on our side. Try that again in a moment." },
         { status: 503 },
       );
     }
@@ -115,212 +99,872 @@ export default {
 
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
   const path = url.pathname.replace(/\/+$/, "") || "/";
+  const method = request.method.toUpperCase();
 
-  if (path === "/api/health") {
-    return json({ ok: true, warm: modelPromise !== null });
+  if (path === "/api/health" && method === "GET") {
+    return json({
+      ok: true,
+      catalogueLoaded: cataloguePromise !== null,
+      recommenderLoaded: recommenderPromise !== null,
+      accounts: Boolean(env.DB),
+      liveTmdb: Boolean(env.TMDB_TOKEN),
+    });
   }
 
-  if (path === "/api/meta" && request.method === "GET") {
-    const model = await getModel(request, env);
+  if (path === "/api/search" && method === "GET") {
+    return handleSearch(env, url);
+  }
+
+  if (path.startsWith("/api/film/") && method === "GET") {
+    const match = path.match(/^\/api\/film\/(\d+)$/);
+    if (!match) return error("Film not found.", 404);
+    return handleFilm(env, url, Number(match[1]));
+  }
+
+  if (path === "/api/recommend" && method === "POST") {
+    return handleRecommend(request, env, url);
+  }
+
+  if (path === "/api/similar" && method === "POST") {
+    return handleSimilar(request, env, url);
+  }
+
+  if (path === "/api/explain" && method === "POST") {
+    return handleExplain(request, env, url);
+  }
+
+  if (path === "/api/taste" && method === "POST") {
+    return handleTaste(request, env, url);
+  }
+
+  if (path === "/api/auth/me" && method === "GET") {
+    return handleMe(request, env);
+  }
+
+  if (path === "/api/auth/signup" && method === "POST") {
+    return handleSignup(request, env, url);
+  }
+
+  if (path === "/api/auth/login" && method === "POST") {
+    return handleLogin(request, env, url);
+  }
+
+  if (path === "/api/auth/logout" && method === "POST") {
+    return handleLogout(request, env, url);
+  }
+
+  if (path === "/api/ratings" && method === "DELETE") {
+    return handleClearRatings(request, env);
+  }
+
+  const ratingMatch = path.match(/^\/api\/ratings\/(\d+)$/);
+  if (ratingMatch) {
+    const filmId = Number(ratingMatch[1]);
+    if (method === "PUT") return handlePutRating(request, env, filmId);
+    if (method === "DELETE") return handleDeleteRating(request, env, filmId);
+    return error("Method not allowed.", 405);
+  }
+
+  const watchlistMatch = path.match(/^\/api\/watchlist\/(\d+)$/);
+  if (watchlistMatch) {
+    const filmId = Number(watchlistMatch[1]);
+    if (method === "PUT") return handlePutWatchlist(request, env, filmId);
+    if (method === "DELETE") return handleDeleteWatchlist(request, env, filmId);
+    return error("Method not allowed.", 405);
+  }
+
+  return error("Not found.", 404);
+}
+
+/* ------------------------------------------------------------------ */
+/* Catalogue and recommendation routes                                 */
+/* ------------------------------------------------------------------ */
+
+function getCatalogue(env: Env, origin: string): Promise<Catalogue> {
+  if (!cataloguePromise) {
+    cataloguePromise = (async () => {
+      const response = await env.ASSETS.fetch(
+        new Request(new URL("/data/catalogue.json", origin), {
+          headers: { accept: "application/json" },
+        }),
+      );
+      if (!response.ok) throw new Error(`catalogue returned ${response.status}`);
+      const catalogue = (await response.json()) as Catalogue;
+      if (!Array.isArray(catalogue.films) || !catalogue.films.length) {
+        throw new Error("catalogue is empty");
+      }
+      return catalogue;
+    })().catch((reason) => {
+      cataloguePromise = null;
+      throw reason;
+    });
+  }
+  return cataloguePromise;
+}
+
+async function getRecommender(env: Env, origin: string): Promise<Recommender> {
+  if (!recommenderPromise) {
+    recommenderPromise = getCatalogue(env, origin).then(
+      (catalogue) => new Recommender(catalogue),
+    );
+    recommenderPromise.catch(() => {
+      recommenderPromise = null;
+    });
+  }
+  return recommenderPromise;
+}
+
+async function handleSearch(env: Env, url: URL): Promise<Response> {
+  const query = (url.searchParams.get("q") ?? "").trim().slice(0, 120);
+  if (query.length < 2) {
+    return json({ results: [], query } satisfies SearchResponse, {
+      headers: { "cache-control": "public, max-age=60" },
+    });
+  }
+
+  const catalogue = await getCatalogue(env, new URL(url).origin);
+  const needle = normalise(query);
+  const results: SearchResult[] = [];
+
+  const scored = catalogue.films
+    .map((film) => ({ film, score: searchScore(film, needle) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 10);
+
+  for (const { film } of scored) {
+    results.push({
+      id: film.id,
+      title: film.title,
+      year: film.year,
+      posterPath: film.posterPath,
+      overview: film.overview,
+      voteAverage: film.voteAverage,
+      voteCount: film.voteCount,
+      genres: film.genres,
+      inCatalogue: true,
+    });
+  }
+
+  if (results.length < 6 && env.TMDB_TOKEN) {
+    const live = await tmdbSearch(env, query, 10 - results.length);
+    const seen = new Set(results.map((result) => result.id));
+    for (const result of live) {
+      if (seen.has(result.id)) continue;
+      seen.add(result.id);
+      results.push(result);
+    }
+  }
+
+  const seenTitles = new Set<string>();
+  const deduped = results.filter((result) => {
+    const key = `${normalise(result.title)}|${result.year ?? ""}`;
+    if (seenTitles.has(key)) return false;
+    seenTitles.add(key);
+    return true;
+  });
+  deduped.sort((a, b) => resultScore(b, needle) - resultScore(a, needle));
+
+  const payload: SearchResponse = { results: deduped.slice(0, 10), query };
+  return json(payload, { headers: { "cache-control": "public, max-age=60" } });
+}
+
+function resultScore(result: SearchResult, needle: string): number {
+  const title = normalise(result.title);
+  let score = 0;
+  if (title === needle) score += 220;
+  else if (title.startsWith(needle)) score += 130;
+  else if (title.includes(needle)) score += 85;
+  else score += 12;
+  if (result.year && String(result.year) === needle) score += 50;
+  score += Math.log1p(result.voteCount ?? 0) * 0.7;
+  if (!result.inCatalogue) score -= 4;
+  return score;
+}
+
+function normalise(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+function searchScore(film: Film, needle: string): number {
+  const title = normalise(film.title);
+  let score = 0;
+  if (title === needle) score += 220;
+  else if (title.startsWith(needle)) score += 130;
+  else if (title.includes(needle)) score += 85;
+  if (film.director && normalise(film.director).includes(needle)) score += 60;
+  if (film.cast.some((actor) => normalise(actor).includes(needle))) score += 42;
+  if (film.genres.some((genre) => normalise(genre).includes(needle))) score += 20;
+  if (film.keywords.some((keyword) => normalise(keyword).includes(needle))) score += 11;
+  if (film.year && String(film.year) === needle) score += 50;
+  if (!score) return 0;
+  return score + Math.log1p(film.voteCount) * 0.7 + Math.log1p(film.popularity) * 0.5;
+}
+
+async function handleFilm(env: Env, url: URL, id: number): Promise<Response> {
+  if (!Number.isInteger(id) || id <= 0) return error("Film not found.", 404);
+  const catalogue = await getCatalogue(env, url.origin);
+  const film = catalogue.films.find((item) => item.id === id);
+  if (film) {
+    const payload: FilmResponse = {
+      film,
+      providers: catalogue.providers,
+      inCatalogue: true,
+    };
+    return json(payload, { headers: { "cache-control": "public, max-age=3600" } });
+  }
+
+  const cached = detailCache.get(id);
+  if (cached) {
+    return json(cached, { headers: { "cache-control": "public, max-age=3600" } });
+  }
+
+  const remote = await fetchTmdbFilm(env, id);
+  if (!remote) return error("Film not found.", 404);
+  detailCache.set(id, remote);
+  if (detailCache.size > DETAIL_CACHE_LIMIT) {
+    const oldest = detailCache.keys().next().value;
+    if (oldest !== undefined) detailCache.delete(oldest);
+  }
+  return json(remote, { headers: { "cache-control": "public, max-age=3600" } });
+}
+
+async function handleRecommend(request: Request, env: Env, url: URL): Promise<Response> {
+  const body = await readJson(request);
+  const likes = parseFilmList(body.likes, 240);
+  const passes = parseFilmList(body.passes, 240);
+  const watchlist = parseIdList(body.watchlist, 400);
+  const region =
+    typeof body.region === "string" && REGION_SET.has(body.region) ? body.region : "US";
+  const recommender = await getRecommender(env, url.origin);
+  const payload = recommender.recommend(likes, passes, watchlist, region);
+  return json(payload, {
+    headers: {
+      "cache-control": "no-store",
+      "x-matinee-signals": `${payload.taste.loves}/${payload.taste.passes}`,
+    },
+  });
+}
+
+async function handleSimilar(request: Request, env: Env, url: URL): Promise<Response> {
+  const body = await readJson(request);
+  const film = parseFilm(body.film);
+  if (!film) return error("A valid film is required.", 400);
+  const limit = clampInt(body.limit, 2, 24, 12);
+  const recommender = await getRecommender(env, url.origin);
+  return json(recommender.similar(film, limit), {
+    headers: { "cache-control": "no-store" },
+  });
+}
+
+async function handleExplain(request: Request, env: Env, url: URL): Promise<Response> {
+  const body = await readJson(request);
+  const film = parseFilm(body.film);
+  if (!film) return error("A valid film is required.", 400);
+  const likes = parseFilmList(body.likes, 240);
+  const passes = parseFilmList(body.passes, 240);
+  if (!likes.length) {
+    return json({ match: 0, reasons: [], because: null });
+  }
+  const recommender = await getRecommender(env, url.origin);
+  return json(recommender.explain(film, likes, passes), {
+    headers: { "cache-control": "no-store" },
+  });
+}
+
+async function handleTaste(request: Request, env: Env, url: URL): Promise<Response> {
+  const body = await readJson(request);
+  const likes = parseFilmList(body.likes, 240);
+  const passes = parseFilmList(body.passes, 240);
+  const recommender = await getRecommender(env, url.origin);
+  return json(recommender.taste(likes, passes), {
+    headers: { "cache-control": "no-store" },
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Accounts                                                            */
+/* ------------------------------------------------------------------ */
+
+async function handleSignup(request: Request, env: Env, url: URL): Promise<Response> {
+  const body = await readJson(request);
+  const email = cleanEmail(body.email);
+  const password = typeof body.password === "string" ? body.password : "";
+  if (!email) return error("Enter a valid email address.", 400);
+  if (password.length < 8 || password.length > 128) {
+    return error("Use a password between 8 and 128 characters.", 400);
+  }
+  const db = requireDb(env);
+
+  const existing = await db
+    .prepare("SELECT id FROM users WHERE email = ?")
+    .bind(email)
+    .first<{ id: string }>();
+  if (existing) return error("An account with that email already exists.", 409);
+
+  const id = crypto.randomUUID();
+  const salt = randomToken(16);
+  const passwordHash = await hashPassword(password, salt);
+  const now = new Date().toISOString();
+
+  try {
+    await db
+      .prepare(
+        "INSERT INTO users (id, email, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .bind(id, email, passwordHash, salt, now)
+      .run();
+  } catch (reason) {
+    console.error("signup insert failed", reason);
+    return error("An account with that email already exists.", 409);
+  }
+
+  await importGuest(db, id, body);
+  const token = await createSession(db, id);
+  const state = await stateForUser(db, { id, email, tokenHash: "" });
+  return json(state, {
+    headers: { "set-cookie": sessionCookie(token, url) },
+  });
+}
+
+async function handleLogin(request: Request, env: Env, url: URL): Promise<Response> {
+  const body = await readJson(request);
+  const email = cleanEmail(body.email);
+  const password = typeof body.password === "string" ? body.password : "";
+  if (!email || !password) return error("Email or password is incorrect.", 401);
+  const db = requireDb(env);
+
+  const user = await db
+    .prepare("SELECT id, email, password_hash, password_salt FROM users WHERE email = ?")
+    .bind(email)
+    .first<{ id: string; email: string; password_hash: string; password_salt: string }>();
+  if (!user) return error("Email or password is incorrect.", 401);
+
+  const candidate = await hashPassword(password, user.password_salt);
+  if (!constantTimeEqual(candidate, user.password_hash)) {
+    return error("Email or password is incorrect.", 401);
+  }
+
+  await importGuest(db, user.id, body);
+  const token = await createSession(db, user.id);
+  const state = await stateForUser(db, {
+    id: user.id,
+    email: user.email,
+    tokenHash: "",
+  });
+  return json(state, {
+    headers: { "set-cookie": sessionCookie(token, url) },
+  });
+}
+
+async function handleMe(request: Request, env: Env): Promise<Response> {
+  const db = requireDb(env);
+  const session = await sessionUser(request, db);
+  if (!session) {
     return json(
-      {
-        ...model.meta,
-        films: model.count,
-        genres: model.genres,
-      },
-      { headers: { "cache-control": "public, max-age=300" } },
+      { user: null, ratings: [], watchlist: [] },
+      { headers: { "cache-control": "no-store" } },
     );
   }
-
-  if (path === "/api/movies" && request.method === "GET") {
-    const model = await getModel(request, env);
-    return listMovies(model, url);
-  }
-
-  const detail = path.match(/^\/api\/movies\/(\d+)(\/similar)?$/);
-  if (detail && request.method === "GET") {
-    const model = await getModel(request, env);
-    const idx = model.byId.get(Number(detail[1]));
-    if (idx === undefined) return json({ error: "Film not found." }, { status: 404 });
-    if (detail[2]) {
-      const limit = clampInt(url.searchParams.get("limit"), 4, 24, 12);
-      return json({
-        items: similarItems(model, idx, limit, new Set<number>()),
-      });
-    }
-    return json({
-      movie: model.movies[idx],
-      similar: similarItems(model, idx, 12, new Set<number>()),
-      model: {
-        factors: model.dim,
-        meanRating: model.mu,
-      },
-    });
-  }
-
-  if (path === "/api/recommend" && request.method === "POST") {
-    const model = await getModel(request, env);
-    const body = await readJson(request);
-    const parsed = parseRatings(model, body);
-    const exclude = parseIds(body.exclude);
-    return json(recommend(model, parsed, exclude));
-  }
-
-  if (path === "/api/predict" && request.method === "POST") {
-    const model = await getModel(request, env);
-    const body = await readJson(request);
-    const parsed = parseRatings(model, body);
-    const ids = Array.isArray(body.ids) ? body.ids.slice(0, 50) : [];
-    return json({ predictions: predictMany(model, parsed, ids) });
-  }
-
-  if (path === "/api/taste" && request.method === "POST") {
-    const model = await getModel(request, env);
-    const body = await readJson(request);
-    const parsed = parseRatings(model, body);
-    const profile = buildProfile(model, parsed);
-    return json(profilePayload(model, parsed, profile));
-  }
-
-  return json({ error: "Not found." }, { status: 404 });
+  return json(await stateForUser(db, session), {
+    headers: { "cache-control": "no-store" },
+  });
 }
 
-async function getModel(request: Request, env: Env): Promise<Model> {
-  if (!modelPromise) {
-    modelPromise = loadModel(env, new URL(request.url).origin).catch((error) => {
-      modelPromise = null;
-      throw error;
-    });
+async function handleLogout(request: Request, env: Env, url: URL): Promise<Response> {
+  const db = requireDb(env);
+  const token = readCookie(request, COOKIE_NAME);
+  if (token) {
+    const hash = await sha256Hex(token);
+    await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(hash).run();
   }
-  return modelPromise;
+  return json(
+    { ok: true },
+    { headers: { "set-cookie": clearedSessionCookie(url) } },
+  );
 }
 
-async function fetchAsset(env: Env, origin: string, path: string): Promise<Response> {
-  const response = await env.ASSETS.fetch(new Request(new URL(path, origin)));
-  if (!response.ok) {
-    throw new Error(`model asset ${path} returned ${response.status}`);
+async function handlePutRating(request: Request, env: Env, filmId: number): Promise<Response> {
+  const db = requireDb(env);
+  const session = await requireSession(request, db);
+  if (!session) return error("Sign in to sync your ratings.", 401);
+
+  const body = await readJson(request);
+  const film = parseFilm(body.film);
+  const value = body.value === 1 ? 1 : body.value === -1 ? -1 : null;
+  if (!film || film.id !== filmId || value === null) {
+    return error("A valid rating is required.", 400);
   }
-  return response;
+
+  await db
+    .prepare(
+      `INSERT INTO ratings (user_id, film_id, value, film_json, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, film_id) DO UPDATE SET
+         value = excluded.value,
+         film_json = excluded.film_json,
+         updated_at = excluded.updated_at`,
+    )
+    .bind(session.id, filmId, value, JSON.stringify(film), new Date().toISOString())
+    .run();
+  return json({ ok: true });
 }
 
-async function loadModel(env: Env, origin: string): Promise<Model> {
-  const [catalogRes, metaRes, binaryRes] = await Promise.all([
-    fetchAsset(env, origin, `${MODEL_ROOT}/catalog.json`),
-    fetchAsset(env, origin, `${MODEL_ROOT}/meta.json`),
-    fetchAsset(env, origin, `${MODEL_ROOT}/model.bin`),
+async function handleDeleteRating(request: Request, env: Env, filmId: number): Promise<Response> {
+  const db = requireDb(env);
+  const session = await requireSession(request, db);
+  if (!session) return error("Sign in to sync your ratings.", 401);
+  await db
+    .prepare("DELETE FROM ratings WHERE user_id = ? AND film_id = ?")
+    .bind(session.id, filmId)
+    .run();
+  return json({ ok: true });
+}
+
+async function handleClearRatings(request: Request, env: Env): Promise<Response> {
+  const db = requireDb(env);
+  const session = await requireSession(request, db);
+  if (!session) return error("Sign in to sync your ratings.", 401);
+  await db.prepare("DELETE FROM ratings WHERE user_id = ?").bind(session.id).run();
+  return json({ ok: true });
+}
+
+async function handlePutWatchlist(request: Request, env: Env, filmId: number): Promise<Response> {
+  const db = requireDb(env);
+  const session = await requireSession(request, db);
+  if (!session) return error("Sign in to sync your watchlist.", 401);
+
+  const body = await readJson(request);
+  const film = parseFilm(body.film);
+  if (!film || film.id !== filmId) return error("A valid film is required.", 400);
+
+  await db
+    .prepare(
+      `INSERT INTO watchlist (user_id, film_id, film_json, created_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id, film_id) DO NOTHING`,
+    )
+    .bind(session.id, filmId, JSON.stringify(film), new Date().toISOString())
+    .run();
+  return json({ ok: true });
+}
+
+async function handleDeleteWatchlist(
+  request: Request,
+  env: Env,
+  filmId: number,
+): Promise<Response> {
+  const db = requireDb(env);
+  const session = await requireSession(request, db);
+  if (!session) return error("Sign in to sync your watchlist.", 401);
+  await db
+    .prepare("DELETE FROM watchlist WHERE user_id = ? AND film_id = ?")
+    .bind(session.id, filmId)
+    .run();
+  return json({ ok: true });
+}
+
+function requireDb(env: Env): D1Database {
+  if (!env.DB) throw new Error("D1 binding is not configured");
+  return env.DB;
+}
+
+async function sessionUser(request: Request, db: D1Database): Promise<SessionUser | null> {
+  const token = readCookie(request, COOKIE_NAME);
+  if (!token) return null;
+  const tokenHash = await sha256Hex(token);
+  const row = await db
+    .prepare(
+      `SELECT s.user_id, s.expires_at, u.email
+       FROM sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ?`,
+    )
+    .bind(tokenHash)
+    .first<SessionRow>();
+  if (!row) return null;
+  if (Date.parse(row.expires_at) <= Date.now()) {
+    await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(tokenHash).run();
+    return null;
+  }
+  return { id: row.user_id, email: row.email, tokenHash };
+}
+
+async function requireSession(request: Request, db: D1Database): Promise<SessionUser | null> {
+  return sessionUser(request, db);
+}
+
+async function stateForUser(db: D1Database, session: SessionUser): Promise<ServerState> {
+  const [ratingRows, watchlistRows] = await Promise.all([
+    db
+      .prepare(
+        "SELECT film_json, value FROM ratings WHERE user_id = ? ORDER BY updated_at DESC",
+      )
+      .bind(session.id)
+      .all<RatingRow>(),
+    db
+      .prepare("SELECT film_json FROM watchlist WHERE user_id = ? ORDER BY created_at DESC")
+      .bind(session.id)
+      .all<WatchlistRow>(),
   ]);
 
-  const [raw, meta, buffer] = await Promise.all([
-    catalogRes.json<RawMovie[]>(),
-    metaRes.json<Meta>(),
-    binaryRes.arrayBuffer(),
-  ]);
-
-  const view = new DataView(buffer);
-  const magic =
-    String.fromCharCode(view.getUint8(0)) +
-    String.fromCharCode(view.getUint8(1)) +
-    String.fromCharCode(view.getUint8(2)) +
-    String.fromCharCode(view.getUint8(3));
-  if (magic !== "MTN1") throw new Error("unrecognised model binary");
-
-  const dim = view.getUint16(4, true);
-  const count = view.getUint32(6, true);
-  if (count !== raw.length) {
-    throw new Error(`catalog (${raw.length}) and factors (${count}) disagree`);
-  }
-  if (dim !== meta.model.factors) throw new Error("factor dimension mismatch");
-
-  let offset = 10;
-  const scales = new Float32Array(buffer.slice(offset, offset + dim * 4));
-  offset += dim * 4;
-  const inv = new Float32Array(buffer.slice(offset, offset + dim * dim * 4));
-  offset += dim * dim * 4;
-  const bias = new Float32Array(buffer.slice(offset, offset + count * 4));
-  offset += count * 4;
-  const factors = new Int8Array(buffer, offset, count * dim);
-
-  const movies: Movie[] = new Array(count);
-  const byId = new Map<number, number>();
-  const searchText: string[] = new Array(count);
-  const titlesLower: string[] = new Array(count);
-  const norms = new Float32Array(count);
-  let biasSum = 0;
-  let biasSq = 0;
-
-  for (let idx = 0; idx < count; idx += 1) {
-    const item = raw[idx];
-    const genres = item.g.map((g) => meta.genres[g]).filter(Boolean);
-    const movie: Movie = {
-      id: item.i,
-      title: item.t,
-      year: item.y,
-      genres,
-      tags: item.tg ?? [],
-      ratings: item.n,
-      mean: item.m,
-      popularity: item.p,
-    };
-    movies[idx] = movie;
-    byId.set(item.i, idx);
-    titlesLower[idx] = item.t.toLowerCase();
-    searchText[idx] = `${item.t} ${item.tg?.join(" ") ?? ""}`.toLowerCase();
-
-    let norm = 0;
-    const base = idx * dim;
-    for (let d = 0; d < dim; d += 1) {
-      const value = factors[base + d] * scales[d];
-      norm += value * value;
-    }
-    norms[idx] = Math.sqrt(norm);
-    biasSum += bias[idx];
-    biasSq += bias[idx] * bias[idx];
+  const ratings: ServerRating[] = [];
+  for (const row of ratingRows.results) {
+    const film = parseStoredFilm(row.film_json);
+    if (!film) continue;
+    const value = row.value === 1 ? 1 : row.value === -1 ? -1 : null;
+    if (value === null) continue;
+    ratings.push({ film, value });
   }
 
-  const biasMean = biasSum / count;
-  const biasStd = Math.sqrt(Math.max(biasSq / count - biasMean * biasMean, 1e-9));
+  const watchlist: Film[] = [];
+  for (const row of watchlistRows.results) {
+    const film = parseStoredFilm(row.film_json);
+    if (film) watchlist.push(film);
+  }
 
   return {
-    meta,
-    raw,
-    movies,
-    byId,
-    searchText,
-    dim,
-    count,
-    factors,
-    scales,
-    inv,
-    bias,
-    biasMean,
-    biasStd,
-    norms,
-    mu: meta.model.mu,
-    lambdaP: meta.model.lambdaP,
-    lambdaU: meta.model.lambdaU,
-    weights: meta.model.weights,
-    genres: meta.genres,
-    sortedPopular: sortedIndices(count, (a, b) => raw[b].n - raw[a].n),
-    sortedRating: sortedIndices(
-      count,
-      (a, b) => raw[b].m - raw[a].m || raw[b].n - raw[a].n,
-    ),
-    sortedYear: sortedIndices(
-      count,
-      (a, b) => (raw[b].y ?? 0) - (raw[a].y ?? 0) || raw[b].n - raw[a].n,
-    ),
-    sortedTitle: sortedIndices(count, (a, b) =>
-      titlesLower[a].localeCompare(titlesLower[b]),
-    ),
-    titlesLower,
+    user: { id: session.id, email: session.email },
+    ratings,
+    watchlist,
   };
 }
 
-function sortedIndices(count: number, compare: (a: number, b: number) => number): Int32Array {
-  const indices = new Int32Array(count);
-  for (let i = 0; i < count; i += 1) indices[i] = i;
-  return indices.sort(compare);
+function parseStoredFilm(json: string): Film | null {
+  try {
+    return parseFilm(JSON.parse(json));
+  } catch {
+    return null;
+  }
 }
+
+async function importGuest(db: D1Database, userId: string, body: Record<string, unknown>): Promise<void> {
+  const guest = body.guest;
+  if (!guest || typeof guest !== "object") return;
+  const record = guest as GuestBody & Record<string, unknown>;
+  const now = new Date().toISOString();
+  const statements: D1PreparedStatement[] = [];
+  const seenRatings = new Set<number>();
+
+  if (Array.isArray(record.ratings)) {
+    for (const entry of record.ratings.slice(0, 500)) {
+      if (!entry || typeof entry !== "object") continue;
+      const valueRecord = entry as Record<string, unknown>;
+      const film = parseFilm(valueRecord.film);
+      const value =
+        valueRecord.value === 1 ? 1 : valueRecord.value === -1 ? -1 : null;
+      if (!film || value === null || seenRatings.has(film.id)) continue;
+      seenRatings.add(film.id);
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO ratings (user_id, film_id, value, film_json, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(user_id, film_id) DO NOTHING`,
+          )
+          .bind(userId, film.id, value, JSON.stringify(film), now),
+      );
+    }
+  }
+
+  const seenWatchlist = new Set<number>();
+  if (Array.isArray(record.watchlist)) {
+    for (const entry of record.watchlist.slice(0, 500)) {
+      const film = parseFilm(entry);
+      if (!film || seenWatchlist.has(film.id)) continue;
+      seenWatchlist.add(film.id);
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO watchlist (user_id, film_id, film_json, created_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(user_id, film_id) DO NOTHING`,
+          )
+          .bind(userId, film.id, JSON.stringify(film), now),
+      );
+    }
+  }
+
+  for (let index = 0; index < statements.length; index += 60) {
+    await db.batch(statements.slice(index, index + 60));
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Password and session helpers                                        */
+/* ------------------------------------------------------------------ */
+
+function cleanEmail(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const email = value.trim().toLowerCase();
+  if (email.length < 5 || email.length > 254) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+  return email;
+}
+
+async function hashPassword(password: string, salt: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: new TextEncoder().encode(salt),
+      iterations: 60_000,
+      hash: "SHA-256",
+    },
+    key,
+    256,
+  );
+  return bytesToHex(new Uint8Array(bits));
+}
+
+async function createSession(db: D1Database, userId: string): Promise<string> {
+  const token = randomToken(32);
+  const tokenHash = await sha256Hex(token);
+  const now = Date.now();
+  await db
+    .prepare(
+      "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(
+      tokenHash,
+      userId,
+      new Date(now).toISOString(),
+      new Date(now + SESSION_SECONDS * 1000).toISOString(),
+    )
+    .run();
+  return token;
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let index = 0; index < a.length; index += 1) {
+    diff |= a.charCodeAt(index) ^ b.charCodeAt(index);
+  }
+  return diff === 0;
+}
+
+function randomToken(bytes: number): string {
+  const buffer = new Uint8Array(bytes);
+  crypto.getRandomValues(buffer);
+  return base64Url(buffer);
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let output = "";
+  for (const byte of bytes) output += byte.toString(16).padStart(2, "0");
+  return output;
+}
+
+function base64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function sessionCookie(token: string, url: URL): string {
+  const secure = url.protocol === "https:" ? "; Secure" : "";
+  return `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_SECONDS}${secure}`;
+}
+
+function clearedSessionCookie(url: URL): string {
+  const secure = url.protocol === "https:" ? "; Secure" : "";
+  return `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`;
+}
+
+function readCookie(request: Request, name: string): string | null {
+  const header = request.headers.get("cookie");
+  if (!header) return null;
+  for (const part of header.split(";")) {
+    const index = part.indexOf("=");
+    if (index === -1) continue;
+    if (part.slice(0, index).trim() !== name) continue;
+    return part.slice(index + 1).trim();
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* TMDB fallback                                                       */
+/* ------------------------------------------------------------------ */
+
+interface TmdbSearchMovie {
+  id: number;
+  title: string;
+  release_date?: string;
+  poster_path?: string | null;
+  overview?: string;
+  vote_average?: number;
+  vote_count?: number;
+  genre_ids?: number[];
+  popularity?: number;
+}
+
+interface TmdbProvider {
+  provider_id: number;
+  provider_name: string;
+  logo_path?: string | null;
+}
+
+interface TmdbWatchRegion {
+  flatrate?: TmdbProvider[];
+  rent?: TmdbProvider[];
+  buy?: TmdbProvider[];
+}
+
+interface TmdbMovieDetail extends TmdbSearchMovie {
+  runtime?: number;
+  tagline?: string;
+  genres?: { id: number; name: string }[];
+  keywords?: { keywords?: { id: number; name: string }[] };
+  credits?: {
+    cast?: { name: string }[];
+    crew?: { job?: string; name: string }[];
+  };
+  videos?: {
+    results?: { key: string; site: string; type: string; official?: boolean }[];
+  };
+  backdrop_path?: string | null;
+  original_language?: string;
+  "watch/providers"?: {
+    results?: Record<string, TmdbWatchRegion>;
+  };
+}
+
+async function tmdbJson<T>(
+  env: Env,
+  path: string,
+  params: Record<string, string>,
+): Promise<T | null> {
+  if (!env.TMDB_TOKEN) return null;
+  try {
+    const url = new URL(`https://api.themoviedb.org/3${path}`);
+    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+    const response = await fetch(url, {
+      headers: {
+        authorization: `Bearer ${env.TMDB_TOKEN}`,
+        accept: "application/json",
+      },
+    });
+    if (!response.ok) {
+      console.error("tmdb request failed", path, response.status);
+      return null;
+    }
+    return (await response.json()) as T;
+  } catch (reason) {
+    console.error("tmdb request threw", path, reason);
+    return null;
+  }
+}
+
+async function tmdbSearch(env: Env, query: string, limit: number): Promise<SearchResult[]> {
+  const payload = await tmdbJson<{ results?: TmdbSearchMovie[] }>(env, "/search/movie", {
+    query,
+    include_adult: "false",
+    language: "en-US",
+    page: "1",
+  });
+  if (!payload?.results) return [];
+  return payload.results.slice(0, Math.max(1, limit)).map((movie) => ({
+    id: movie.id,
+    title: movie.title,
+    year: movie.release_date ? Number(movie.release_date.slice(0, 4)) || null : null,
+    posterPath: movie.poster_path ?? null,
+    overview: movie.overview ?? "",
+    voteAverage: movie.vote_average ?? 0,
+    voteCount: movie.vote_count ?? 0,
+    genres: (movie.genre_ids ?? []).map((id) => TMDB_GENRES[id]).filter(Boolean),
+    inCatalogue: false,
+  }));
+}
+
+async function fetchTmdbFilm(env: Env, id: number): Promise<FilmResponse | null> {
+  const detail = await tmdbJson<TmdbMovieDetail>(env, `/movie/${id}`, {
+    append_to_response: "keywords,credits,watch/providers,videos",
+    language: "en-US",
+  });
+  if (!detail || !detail.id || !detail.title) return null;
+
+  const providers: Record<number, Provider> = {};
+  const watch: Record<string, WatchEntry> = {};
+  const regions = detail["watch/providers"]?.results ?? {};
+  for (const [region, entry] of Object.entries(regions)) {
+    if (!REGION_SET.has(region) || !entry) continue;
+    const output: WatchEntry = {};
+    for (const kind of ["flatrate", "rent", "buy"] as const) {
+      const list = entry[kind];
+      if (!Array.isArray(list)) continue;
+      const ids: number[] = [];
+      for (const provider of list) {
+        if (!Number.isInteger(provider.provider_id) || !provider.provider_name) continue;
+        providers[provider.provider_id] = {
+          n: provider.provider_name,
+          l: provider.logo_path ?? null,
+        };
+        if (!ids.includes(provider.provider_id)) ids.push(provider.provider_id);
+      }
+      if (ids.length) {
+        if (kind === "flatrate") output.f = ids;
+        else if (kind === "rent") output.r = ids;
+        else output.b = ids;
+      }
+    }
+    if (output.f || output.r || output.b) watch[region] = output;
+  }
+
+  const videos = detail.videos?.results ?? [];
+  const trailer =
+    videos.find((video) => video.site === "YouTube" && video.type === "Trailer" && video.official) ??
+    videos.find((video) => video.site === "YouTube" && video.type === "Trailer") ??
+    videos.find((video) => video.site === "YouTube" && video.type === "Teaser") ??
+    null;
+
+  const releaseDate = detail.release_date ?? "";
+  const year = releaseDate ? Number(releaseDate.slice(0, 4)) || null : null;
+  const director = detail.credits?.crew?.find((person) => person.job === "Director")?.name ?? null;
+
+  const film: Film = {
+    id: detail.id,
+    title: detail.title,
+    year,
+    releaseDate: /^\d{4}-\d{2}-\d{2}$/.test(releaseDate) ? releaseDate : "",
+    runtime: detail.runtime ?? 0,
+    overview: detail.overview ?? "",
+    tagline: detail.tagline ?? "",
+    genres: (detail.genres?.map((genre) => genre.name) ?? (detail.genre_ids ?? []).map((genreId) => TMDB_GENRES[genreId])).filter(Boolean),
+    keywords: (detail.keywords?.keywords ?? []).map((keyword) => keyword.name),
+    director,
+    cast: (detail.credits?.cast ?? []).slice(0, 10).map((person) => person.name),
+    language: detail.original_language ?? "en",
+    voteAverage: detail.vote_average ?? 0,
+    voteCount: detail.vote_count ?? 0,
+    popularity: detail.popularity ?? 0,
+    posterPath: detail.poster_path ?? null,
+    backdropPath: detail.backdrop_path ?? null,
+    trailerKey: trailer?.key ?? null,
+    watch,
+  };
+
+  return { film, providers, inCatalogue: false };
+}
+
+/* ------------------------------------------------------------------ */
+/* Small helpers                                                       */
+/* ------------------------------------------------------------------ */
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {
   const text = await request.text();
@@ -333,511 +977,7 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
   return parsed as Record<string, unknown>;
 }
 
-function parseIds(value: unknown): Set<number> {
-  if (!Array.isArray(value)) return new Set();
-  const ids = new Set<number>();
-  for (const entry of value.slice(0, MAX_RATINGS)) {
-    const id = Number(entry);
-    if (Number.isInteger(id) && id > 0) ids.add(id);
-  }
-  return ids;
-}
-
-function parseRatings(model: Model, body: Record<string, unknown>): ParsedRating[] {
-  if (!Array.isArray(body.ratings)) return [];
-  const deduped = new Map<number, number>();
-  for (const entry of body.ratings.slice(0, MAX_RATINGS)) {
-    if (!entry || typeof entry !== "object") continue;
-    const record = entry as Record<string, unknown>;
-    const id = Number(record.id);
-    const rating = Number(record.rating);
-    if (!Number.isFinite(id) || !Number.isFinite(rating)) continue;
-    if (!model.byId.has(id)) continue;
-    deduped.set(id, Math.min(5, Math.max(0.5, rating)));
-  }
-  return [...deduped.entries()].map(([id, rating]) => ({
-    idx: model.byId.get(id) as number,
-    id,
-    rating,
-  }));
-}
-
-interface Profile {
-  count: number;
-  mean: number;
-  userBias: number;
-  vector: Float32Array;
-  genreAffinity: Float32Array;
-  genreCounts: Uint16Array;
-  rated: Set<number>;
-}
-
-function buildProfile(model: Model, ratings: ParsedRating[]): Profile {
-  const { dim } = model;
-  const vector = new Float32Array(dim);
-  const rated = new Set<number>();
-  if (ratings.length === 0) {
-    return {
-      count: 0,
-      mean: model.mu,
-      userBias: 0,
-      vector,
-      genreAffinity: new Float32Array(model.genres.length),
-      genreCounts: new Uint16Array(model.genres.length),
-      rated,
-    };
-  }
-
-  let total = 0;
-  let biasResidual = 0;
-  for (const rating of ratings) {
-    total += rating.rating;
-    biasResidual += rating.rating - model.mu - model.bias[rating.idx];
-    rated.add(rating.idx);
-  }
-  const userBias = biasResidual / (model.lambdaU + ratings.length);
-  const mean = total / ratings.length;
-
-  const raw = new Float32Array(dim);
-  const genreSums = new Float32Array(model.genres.length);
-  const genreCounts = new Uint16Array(model.genres.length);
-
-  for (const rating of ratings) {
-    const residual =
-      rating.rating - model.mu - userBias - model.bias[rating.idx];
-    const base = rating.idx * dim;
-    for (let d = 0; d < dim; d += 1) {
-      raw[d] += residual * model.factors[base + d] * model.scales[d];
-    }
-    const deviation = rating.rating - mean;
-    for (const genre of model.raw[rating.idx].g) {
-      genreSums[genre] += deviation;
-      genreCounts[genre] += 1;
-    }
-  }
-
-  // p = A^-1 * raw, with A^-1 stored row-major and symmetric.
-  for (let row = 0; row < dim; row += 1) {
-    let value = 0;
-    const base = row * dim;
-    for (let col = 0; col < dim; col += 1) {
-      value += model.inv[base + col] * raw[col];
-    }
-    vector[row] = value;
-  }
-
-  const genreAffinity = new Float32Array(model.genres.length);
-  for (let g = 0; g < model.genres.length; g += 1) {
-    genreAffinity[g] = genreSums[g] / (genreCounts[g] + 8);
-  }
-
-  return {
-    count: ratings.length,
-    mean,
-    userBias,
-    vector,
-    genreAffinity,
-    genreCounts,
-    rated,
-  };
-}
-
-function itemDot(model: Model, idx: number, vector: Float32Array): number {
-  const base = idx * model.dim;
-  let value = 0;
-  for (let d = 0; d < model.dim; d += 1) {
-    value += model.factors[base + d] * model.scales[d] * vector[d];
-  }
-  return value;
-}
-
-function genreScore(model: Model, idx: number, affinity: Float32Array): number {
-  const genres = model.raw[idx].g;
-  if (genres.length === 0) return 0;
-  let score = 0;
-  for (const genre of genres) score += affinity[genre];
-  return score / genres.length;
-}
-
-function cosine(model: Model, a: number, b: number): number {
-  let dot = 0;
-  const baseA = a * model.dim;
-  const baseB = b * model.dim;
-  for (let d = 0; d < model.dim; d += 1) {
-    dot +=
-      model.factors[baseA + d] *
-      model.scales[d] *
-      model.factors[baseB + d] *
-      model.scales[d];
-  }
-  const denom = model.norms[a] * model.norms[b];
-  return denom > 1e-9 ? dot / denom : 0;
-}
-
-function genreOverlap(model: Model, a: number, b: number): number {
-  const ga = model.raw[a].g;
-  const gb = model.raw[b].g;
-  if (!ga.length || !gb.length) return 0;
-  let shared = 0;
-  for (const g of ga) if (gb.includes(g)) shared += 1;
-  return shared / (ga.length + gb.length - shared);
-}
-
-function meanStd(values: Float32Array, indices: number[]): [number, number] {
-  if (!indices.length) return [0, 1];
-  let sum = 0;
-  for (const idx of indices) sum += values[idx];
-  const mean = sum / indices.length;
-  let squares = 0;
-  for (const idx of indices) {
-    const delta = values[idx] - mean;
-    squares += delta * delta;
-  }
-  return [mean, Math.sqrt(squares / indices.length) || 1];
-}
-
-interface Candidate {
-  idx: number;
-  score: number;
-  affinity: number;
-}
-
-function recommend(
-  model: Model,
-  ratings: ParsedRating[],
-  hiddenIds: Set<number>,
-): {
-  profile: ReturnType<typeof profilePayload>;
-  picks: ReturnType<typeof pickPayload>[];
-  rows: { seed: ReturnType<typeof seedPayload>; items: Movie[] }[];
-} {
-  const profile = buildProfile(model, ratings);
-  const excluded = new Set(profile.rated);
-  for (const id of hiddenIds) {
-    const idx = model.byId.get(id);
-    if (idx !== undefined) excluded.add(idx);
-  }
-
-  const eligible: number[] = [];
-  for (let idx = 0; idx < model.count; idx += 1) {
-    if (!excluded.has(idx)) eligible.push(idx);
-  }
-
-  const affinityValues = new Float32Array(model.count);
-  const genreValues = new Float32Array(model.count);
-  for (const idx of eligible) {
-    affinityValues[idx] = itemDot(model, idx, profile.vector);
-    genreValues[idx] = genreScore(model, idx, profile.genreAffinity);
-  }
-
-  const [affinityMean, affinityStd] = meanStd(affinityValues, eligible);
-  const [genreMean, genreStd] = meanStd(genreValues, eligible);
-
-  const candidates: Candidate[] = eligible.map((idx) => {
-    const affinity = affinityValues[idx];
-    const score =
-      (affinity - affinityMean) / affinityStd +
-      model.weights.quality * ((model.bias[idx] - model.biasMean) / model.biasStd) +
-      model.weights.genre * ((genreValues[idx] - genreMean) / genreStd) +
-      model.weights.popularity * model.raw[idx].p;
-    return { idx, score, affinity };
-  });
-  candidates.sort((a, b) => b.score - a.score);
-
-  const picks = candidates.slice(0, 12).map((candidate) =>
-    pickPayload(model, candidate, profile, ratings),
-  );
-
-  const seeds = ratings
-    .filter((rating) => rating.rating >= 4)
-    .sort(
-      (a, b) =>
-        b.rating - a.rating || model.raw[b.idx].n - model.raw[a.idx].n,
-    )
-    .slice(0, 2);
-
-  const used = new Set<number>();
-  for (const seed of seeds) used.add(model.raw[seed.idx].i);
-  for (const pick of picks) used.add(pick.movie.id);
-
-  const rows = seeds.map((seed) => {
-    const ranked: { idx: number; score: number }[] = [];
-    for (const idx of eligible) {
-      if (used.has(model.raw[idx].i)) continue;
-      const score =
-        cosine(model, seed.idx, idx) +
-        0.18 * genreOverlap(model, seed.idx, idx) +
-        0.06 * model.raw[idx].p;
-      ranked.push({ idx, score });
-    }
-    ranked.sort((a, b) => b.score - a.score);
-    const items = ranked.slice(0, 8);
-    for (const item of items) used.add(model.raw[item.idx].i);
-    return {
-      seed: seedPayload(seed, model.movies),
-      items: items.map((item) => model.movies[item.idx]),
-    };
-  });
-
-  return {
-    profile: profilePayload(model, ratings, profile),
-    picks,
-    rows,
-  };
-}
-
-function predictedRating(
-  model: Model,
-  idx: number,
-  profile: Profile,
-  affinity: number,
-): number {
-  const value =
-    model.mu + profile.userBias + model.bias[idx] + affinity;
-  return Math.round(Math.min(5, Math.max(0.5, value)) * 10) / 10;
-}
-
-function pickPayload(
-  model: Model,
-  candidate: Candidate,
-  profile: Profile,
-  ratings: ParsedRating[],
-): {
-  movie: Movie;
-  predicted: number;
-  because: { id: number; title: string; year: number | null; rating: number } | null;
-} {
-  let because: {
-    id: number;
-    title: string;
-    year: number | null;
-    rating: number;
-  } | null = null;
-
-  let bestSimilarity = -Infinity;
-  for (const rating of ratings) {
-    if (rating.rating < 4) continue;
-    const similarity =
-      cosine(model, candidate.idx, rating.idx) +
-      0.12 * genreOverlap(model, candidate.idx, rating.idx);
-    if (similarity > bestSimilarity) {
-      bestSimilarity = similarity;
-      const movie = model.movies[rating.idx];
-      because = {
-        id: movie.id,
-        title: movie.title,
-        year: movie.year,
-        rating: rating.rating,
-      };
-    }
-  }
-
-  if (bestSimilarity < 0.08) because = null;
-
-  return {
-    movie: model.movies[candidate.idx],
-    predicted: predictedRating(model, candidate.idx, profile, candidate.affinity),
-    because,
-  };
-}
-
-function seedPayload(
-  rating: ParsedRating,
-  movies: Movie[],
-): { id: number; title: string; year: number | null; rating: number } {
-  const movie = movies[rating.idx];
-  return {
-    id: movie.id,
-    title: movie.title,
-    year: movie.year,
-    rating: rating.rating,
-  };
-}
-
-function profilePayload(
-  model: Model,
-  ratings: ParsedRating[],
-  profile: Profile,
-): {
-  count: number;
-  mean: number;
-  genres: { name: string; affinity: number; count: number }[];
-  decades: { decade: number; count: number }[];
-  topRated: Movie[];
-  watched: number;
-} {
-  const genres = model.genres
-    .map((name, idx) => ({
-      name,
-      affinity: Math.round(profile.genreAffinity[idx] * 1000) / 1000,
-      count: profile.genreCounts[idx],
-    }))
-    .filter((genre) => genre.count > 0)
-    .sort((a, b) => b.affinity - a.affinity || b.count - a.count)
-    .slice(0, 10);
-
-  const decadeCounts = new Map<number, number>();
-  for (const rating of ratings) {
-    const year = model.raw[rating.idx].y;
-    if (!year) continue;
-    const decade = Math.floor(year / 10) * 10;
-    decadeCounts.set(decade, (decadeCounts.get(decade) ?? 0) + 1);
-  }
-  const decades = [...decadeCounts.entries()]
-    .map(([decade, count]) => ({ decade, count }))
-    .sort((a, b) => b.count - a.count);
-
-  const topRated = ratings
-    .slice()
-    .sort((a, b) => b.rating - a.rating || model.raw[b.idx].n - model.raw[a.idx].n)
-    .slice(0, 5)
-    .map((rating) => model.movies[rating.idx]);
-
-  return {
-    count: profile.count,
-    mean: Math.round(profile.mean * 100) / 100,
-    genres,
-    decades,
-    topRated,
-    watched: profile.count,
-  };
-}
-
-function similarItems(
-  model: Model,
-  idx: number,
-  limit: number,
-  excluded: Set<number>,
-): { movie: Movie; similarity: number }[] {
-  const ranked: { idx: number; score: number }[] = [];
-  for (let other = 0; other < model.count; other += 1) {
-    if (other === idx || excluded.has(other)) continue;
-    const score =
-      cosine(model, idx, other) +
-      0.2 * genreOverlap(model, idx, other) +
-      0.03 * model.raw[other].p;
-    ranked.push({ idx: other, score });
-  }
-  ranked.sort((a, b) => b.score - a.score);
-  return ranked.slice(0, limit).map((item) => ({
-    movie: model.movies[item.idx],
-    similarity: Math.round(item.score * 1000) / 1000,
-  }));
-}
-
-function predictMany(
-  model: Model,
-  ratings: ParsedRating[],
-  ids: unknown[],
-): { id: number; predicted: number }[] {
-  const profile = buildProfile(model, ratings);
-  const predictions: { id: number; predicted: number }[] = [];
-  for (const rawId of ids) {
-    const id = Number(rawId);
-    const idx = model.byId.get(id);
-    if (idx === undefined) continue;
-    const affinity = itemDot(model, idx, profile.vector);
-    predictions.push({
-      id,
-      predicted: predictedRating(model, idx, profile, affinity),
-    });
-  }
-  return predictions;
-}
-
-function listMovies(model: Model, url: URL): Response {
-  const idList = url.searchParams.get("ids");
-  if (idList) {
-    const seen = new Set<number>();
-    const items: Movie[] = [];
-    for (const part of idList.split(",")) {
-      const id = Number(part);
-      if (!Number.isInteger(id) || seen.has(id)) continue;
-      seen.add(id);
-      const idx = model.byId.get(id);
-      if (idx !== undefined) items.push(model.movies[idx]);
-      if (items.length >= 300) break;
-    }
-    return json({
-      items,
-      total: items.length,
-      offset: 0,
-      limit: items.length,
-      hasMore: false,
-    });
-  }
-
-  const query = (url.searchParams.get("q") ?? "").trim().toLowerCase();
-  const genreName = url.searchParams.get("genre");
-  const decade = url.searchParams.get("decade");
-  const sort = url.searchParams.get("sort") ?? "popular";
-  const offset = clampInt(url.searchParams.get("offset"), 0, 100000, 0);
-  const limit = clampInt(url.searchParams.get("limit"), 1, 100, 60);
-  const exclude = new Set<number>();
-  for (const part of (url.searchParams.get("exclude") ?? "").split(",")) {
-    const id = Number(part);
-    if (Number.isInteger(id) && id > 0) exclude.add(id);
-  }
-
-  let genreIdx = -1;
-  if (genreName) genreIdx = model.genres.indexOf(genreName);
-  const decadeYear = decade ? Number(decade) : null;
-  const terms = query.split(/\s+/).filter(Boolean);
-  const yearQuery = terms.length === 1 && /^\d{4}$/.test(terms[0]) ? Number(terms[0]) : null;
-
-  const matches: number[] = [];
-  for (let idx = 0; idx < model.count; idx += 1) {
-    const item = model.raw[idx];
-    if (exclude.has(item.i)) continue;
-    if (genreIdx >= 0 && !item.g.includes(genreIdx)) continue;
-    if (decadeYear !== null && Number.isFinite(decadeYear)) {
-      if (!item.y || Math.floor(item.y / 10) * 10 !== decadeYear) continue;
-    }
-    if (yearQuery !== null && item.y !== yearQuery) continue;
-    if (terms.length && yearQuery === null) {
-      const text = model.searchText[idx];
-      if (!terms.every((term) => text.includes(term))) continue;
-    }
-    matches.push(idx);
-  }
-
-  let ordered: number[];
-  if (!query && !genreName && decade === null) {
-    const base =
-      sort === "rating"
-        ? model.sortedRating
-        : sort === "year"
-          ? model.sortedYear
-          : sort === "title"
-            ? model.sortedTitle
-            : model.sortedPopular;
-    ordered = [...base];
-  } else {
-    ordered = matches;
-    ordered.sort((a, b) => {
-      if (sort === "rating") return model.raw[b].m - model.raw[a].m || model.raw[b].n - model.raw[a].n;
-      if (sort === "year") return (model.raw[b].y ?? 0) - (model.raw[a].y ?? 0) || model.raw[b].n - model.raw[a].n;
-      if (sort === "title") return model.titlesLower[a].localeCompare(model.titlesLower[b]);
-      return model.raw[b].n - model.raw[a].n;
-    });
-  }
-
-  if (!query && !genreName && decade === null) {
-    ordered = ordered.filter((idx) => !exclude.has(model.raw[idx].i));
-  }
-
-  const total = ordered.length;
-  const page = ordered.slice(offset, offset + limit);
-  return json({
-    items: page.map((idx) => model.movies[idx]),
-    total,
-    offset,
-    limit,
-    hasMore: offset + page.length < total,
-  });
-}
-
-function clampInt(value: string | number | null, min: number, max: number, fallback: number): number {
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
   const parsed = typeof value === "number" ? value : Number(value ?? NaN);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.min(max, Math.max(min, Math.trunc(parsed)));
@@ -848,4 +988,8 @@ function json(data: unknown, init: ResponseInit = {}): Response {
   headers.set("content-type", "application/json; charset=utf-8");
   if (!headers.has("cache-control")) headers.set("cache-control", "no-store");
   return new Response(JSON.stringify(data), { ...init, headers });
+}
+
+function error(message: string, status: number): Response {
+  return json({ error: message }, { status });
 }

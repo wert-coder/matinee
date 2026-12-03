@@ -1,159 +1,165 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import { ratingEntries, type MatineeState } from "./store";
-import type { Meta, Profile, RecommendResponse } from "./types";
+import { useCatalogue } from "./catalogue";
+import { likedFilms, passedFilms, useTaste } from "./store";
+import type { ExplainResponse, Film, FilmResponse, Pick, RecommendationResponse } from "./types";
 
-let metaCache: Meta | null = null;
-let metaPromise: Promise<Meta> | null = null;
+export function useRecommendations() {
+  const taste = useTaste();
+  const [data, setData] = useState<RecommendationResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [nonce, setNonce] = useState(0);
+  const first = useRef(true);
 
-export function useMeta(): Meta | null {
-  const [meta, setMeta] = useState<Meta | null>(metaCache);
-
-  useEffect(() => {
-    if (metaCache) {
-      setMeta(metaCache);
-      return;
-    }
-    metaPromise ??= api.meta();
-    let alive = true;
-    metaPromise
-      .then((value) => {
-        metaCache = value;
-        if (alive) setMeta(value);
-      })
-      .catch(() => {
-        metaPromise = null;
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  return meta;
-}
-
-const recCache = new Map<string, RecommendResponse>();
-
-export interface RecommendationState {
-  data: RecommendResponse | null;
-  loading: boolean;
-  error: string | null;
-}
-
-export function useRecommendations(state: MatineeState, enabled: boolean) {
-  const entries = useMemo(() => ratingEntries(state), [state.ratings]);
-  const exclude = useMemo(() => [...state.watchlist].sort((a, b) => a - b), [state.watchlist]);
-  const key = useMemo(() => JSON.stringify({ entries, exclude }), [entries, exclude]);
-  const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<RecommendationState>(() => ({
-    data: null,
-    loading: enabled,
-    error: null,
-  }));
+  const ratingKey = useMemo(
+    () =>
+      Object.entries(taste.ratings)
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([id, value]) => `${id}:${value}`)
+        .join(","),
+    [taste.ratings],
+  );
 
   useEffect(() => {
-    if (!enabled) {
-      setResult({ data: null, loading: false, error: null });
-      return;
-    }
-
-    const cached = recCache.get(key);
-    if (cached) {
-      setResult({ data: cached, loading: false, error: null });
-      return;
-    }
-
-    setResult((previous) => ({ data: previous.data, loading: true, error: null }));
     const controller = new AbortController();
+    const delay = first.current ? 0 : 220;
+    if (!first.current) setRefreshing(true);
+    setError(null);
+
     const timer = window.setTimeout(() => {
       api
-        .recommend(entries, exclude, controller.signal)
-        .then((data) => {
+        .recommend(likedFilms(taste), passedFilms(taste), taste.watchlist, taste.region, controller.signal)
+        .then((response) => {
           if (controller.signal.aborted) return;
-          if (recCache.size > 24) {
-            const oldest = recCache.keys().next().value;
-            if (oldest) recCache.delete(oldest);
-          }
-          recCache.set(key, data);
-          setResult({ data, loading: false, error: null });
+          setData(response);
+          setError(null);
         })
-        .catch((error: unknown) => {
+        .catch((reason: unknown) => {
           if (controller.signal.aborted) return;
-          const message = error instanceof Error ? error.message : "Could not load recommendations.";
-          setResult((previous) => ({ data: previous.data, loading: false, error: message }));
+          setError(reason instanceof Error ? reason.message : "Couldn't update your picks.");
+        })
+        .finally(() => {
+          if (controller.signal.aborted) return;
+          setLoading(false);
+          setRefreshing(false);
+          first.current = false;
         });
-    }, 180);
+    }, delay);
 
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [key, enabled, attempt, entries, exclude]);
+    // The rating key is the actual dependency; the snapshot object changes on every save.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ratingKey, taste.region, nonce]);
 
   return {
-    ...result,
-    updating: enabled && result.loading && result.data !== null,
-    retry: () => setAttempt((value) => value + 1),
+    data,
+    loading,
+    refreshing,
+    error,
+    reload: () => setNonce((value) => value + 1),
   };
 }
 
-const tasteCache = new Map<string, Profile>();
-
-export interface TasteState {
-  data: Profile | null;
-  loading: boolean;
-  error: string | null;
-}
-
-export function useTaste(state: MatineeState, enabled: boolean) {
-  const entries = useMemo(() => ratingEntries(state), [state.ratings]);
-  const key = useMemo(() => JSON.stringify(entries), [entries]);
-  const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<TasteState>({ data: null, loading: enabled, error: null });
+export function useFilmData(id: number) {
+  const { catalogue, byId } = useCatalogue();
+  const [remote, setRemote] = useState<FilmResponse | null>(null);
+  const [loading, setLoading] = useState(!byId.has(id));
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!enabled) {
-      setResult({ data: null, loading: false, error: null });
+    if (byId.has(id)) {
+      setLoading(false);
+      setError(null);
+      setRemote(null);
       return;
     }
-
-    const cached = tasteCache.get(key);
-    if (cached) {
-      setResult({ data: cached, loading: false, error: null });
-      return;
-    }
-
-    setResult((previous) => ({ data: previous.data, loading: true, error: null }));
     const controller = new AbortController();
+    setLoading(true);
+    setError(null);
     api
-      .taste(entries, controller.signal)
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        tasteCache.set(key, data);
-        setResult({ data, loading: false, error: null });
+      .film(id, controller.signal)
+      .then((response) => {
+        if (!controller.signal.aborted) setRemote(response);
       })
-      .catch((error: unknown) => {
+      .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
-        const message = error instanceof Error ? error.message : "Could not load your taste profile.";
-        setResult((previous) => ({ data: previous.data, loading: false, error: message }));
+        setError(reason instanceof Error ? reason.message : "We couldn't load this film.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
       });
-
     return () => controller.abort();
-  }, [key, enabled, attempt, entries]);
+  }, [id, byId]);
 
-  return {
-    ...result,
-    retry: () => setAttempt((value) => value + 1),
-  };
+  const film = byId.get(id) ?? remote?.film ?? null;
+  const providers = remote?.providers ?? catalogue?.providers ?? {};
+  return { film, providers, loading, error, catalogueLoading: !catalogue && loading };
 }
 
-export function useDebouncedValue<T>(value: T, delay = 220): T {
-  const [debounced, setDebounced] = useState(value);
+export function useSimilar(film: Film | null) {
+  const [picks, setPicks] = useState<Pick[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebounced(value), delay);
-    return () => window.clearTimeout(timer);
-  }, [value, delay]);
+    if (!film) {
+      setPicks([]);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    api
+      .similar(film, controller.signal)
+      .then((response) => {
+        if (!controller.signal.aborted) setPicks(response.picks);
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        setError(reason instanceof Error ? reason.message : "Similar films are unavailable.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [film]);
 
-  return debounced;
+  return { picks, loading, error };
+}
+
+export function useExplain(film: Film | null) {
+  const taste = useTaste();
+  const [data, setData] = useState<ExplainResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const likes = useMemo(() => likedFilms(taste), [taste]);
+  const passes = useMemo(() => passedFilms(taste), [taste]);
+
+  useEffect(() => {
+    if (!film || !likes.length) {
+      setData(null);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    api
+      .explain(film, likes, passes, controller.signal)
+      .then((response) => {
+        if (!controller.signal.aborted) setData(response);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setData(null);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [film, likes, passes]);
+
+  return { data, loading };
 }

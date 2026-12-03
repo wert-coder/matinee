@@ -1,230 +1,368 @@
-import { useTaste } from "../hooks";
-import { ArrowRightIcon } from "../icons";
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../api";
+import { plural, regionName } from "../format";
+import {
+  DownloadIcon,
+  HeartIcon,
+  LogOutIcon,
+  UserIcon,
+  TrashIcon,
+} from "../icons";
 import { Link } from "../router";
-import { clearAll, exportPayload, ratingCount, useMatinee, TASTE_THRESHOLD } from "../store";
-import { decadeLabel, fullNumber } from "../format";
-import { MovieCard } from "../components/MovieCard";
+import {
+  REGIONS,
+  clearRatings,
+  exportData,
+  likedFilms,
+  passedFilms,
+  setRegion,
+  signOut,
+  toggleRating,
+  useTaste,
+} from "../store";
+import type { TasteProfile } from "../types";
+import { AuthModal } from "../components/AuthModal";
+import { EmptyState } from "../components/EmptyState";
+import { FilmCard } from "../components/FilmCard";
+import { Skeleton } from "../components/Skeleton";
 
 export function Taste() {
-  const state = useMatinee();
-  const count = ratingCount(state);
-  const { data, loading, error, retry } = useTaste(state, count > 0);
-  const watchlistCount = state.watchlist.length;
+  const taste = useTaste();
+  const [profile, setProfile] = useState<TasteProfile | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const loves = useMemo(() => likedFilms(taste), [taste]);
+  const passes = useMemo(() => passedFilms(taste), [taste]);
+
+  const signature = useMemo(
+    () =>
+      Object.entries(taste.ratings)
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([id, value]) => `${id}:${value}`)
+        .join(","),
+    [taste.ratings],
+  );
+
+  useEffect(() => {
+    if (!loves.length && !passes.length) {
+      setProfile(null);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    const timer = window.setTimeout(() => {
+      api
+        .taste(loves, passes, controller.signal)
+        .then((response) => {
+          if (!controller.signal.aborted) setProfile(response);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setProfile(null);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        });
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature]);
 
   function download() {
-    const blob = new Blob([JSON.stringify(exportPayload(state), null, 2)], {
-      type: "application/json",
-    });
+    const blob = new Blob([JSON.stringify(exportData(), null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = "matinee-ratings.json";
+    anchor.download = "matinee-taste.json";
     anchor.click();
     URL.revokeObjectURL(url);
   }
 
-  function reset() {
-    if (
-      window.confirm(
-        "Delete every rating and saved film in this browser? This cannot be undone.",
-      )
-    ) {
-      clearAll();
-    }
+  async function reset() {
+    if (!window.confirm("Reset your taste profile? Your watchlist will stay put.")) return;
+    await clearRatings();
   }
 
-  if (count === 0) {
-    return (
-      <div className="state-block state-block--page">
-        <p className="eyebrow">The profile</p>
-        <h1>No taste data yet.</h1>
-        <p>
-          Rate five films and this page turns into a working profile: genre
-          affinities, decades, and the films carrying the most weight.
-        </p>
-        <Link to="/" className="btn">
-          Start with five films
-        </Link>
-      </div>
-    );
-  }
-
-  if (error && !data) {
-    return (
-      <div className="state-block state-block--page">
-        <p className="eyebrow">Connection</p>
-        <h1>The profile didn’t load.</h1>
-        <p>{error}</p>
-        <button type="button" className="btn" onClick={retry}>
-          Try again
-        </button>
-      </div>
-    );
-  }
-
-  const profile = data;
-  const topDecade = profile?.decades[0];
-  const maxAffinity = profile
-    ? Math.max(...profile.genres.map((genre) => Math.abs(genre.affinity)), 0.001)
-    : 1;
-  const maxDecade = profile
-    ? Math.max(...profile.decades.map((decade) => decade.count), 1)
-    : 1;
+  const hasTaste = loves.length > 0 || passes.length > 0;
 
   return (
-    <div className="taste">
-      <header className="page-head">
-        <div>
-          <p className="eyebrow">The profile</p>
-          <h1 className="display page-title">
-            Taste, <em>in numbers.</em>
-          </h1>
-          <p className="lede">
-            Built only from the {count} {count === 1 ? "film" : "films"} you have
-            rated in this browser. The raw affinities are deviations from your
-            own average, shrunk toward zero when the evidence is thin.
-          </p>
-        </div>
-        <Link to="/method" className="text-link">
-          How the model works <ArrowRightIcon size={14} />
-        </Link>
-      </header>
+    <div className="page page--taste">
+      <div className="container">
+        <header className="page-head">
+          <div>
+            <p className="eyebrow">Your taste</p>
+            <h1>The shape of your taste.</h1>
+            <p className="page-head__lede">
+              Everything here comes from the films you tap. No demographics, no
+              “people like you” — just the patterns in what you actually choose.
+            </p>
+          </div>
+          <Link to="/" className="btn btn--secondary hide-mobile">
+            <HeartIcon size={17} /> Find more films
+          </Link>
+        </header>
 
-      <div className="stat-row">
-        <div className="stat">
-          <span className="stat__value">{fullNumber(count)}</span>
-          <span className="eyebrow">films rated</span>
-        </div>
-        <div className="stat">
-          <span className="stat__value">
-            {profile ? profile.mean.toFixed(2) : "—"}
-          </span>
-          <span className="eyebrow">average rating</span>
-        </div>
-        <div className="stat">
-          <span className="stat__value">{fullNumber(watchlistCount)}</span>
-          <span className="eyebrow">on the shelf</span>
-        </div>
-        <div className="stat">
-          <span className="stat__value">
-            {topDecade ? decadeLabel(topDecade.decade) : "—"}
-          </span>
-          <span className="eyebrow">dominant decade</span>
-        </div>
-      </div>
-
-      {count < TASTE_THRESHOLD ? (
-        <p className="taste-note">
-          {TASTE_THRESHOLD - count} more {TASTE_THRESHOLD - count === 1 ? "rating" : "ratings"}{" "}
-          and the recommendations stop leaning on the global prior.
-        </p>
-      ) : null}
-
-      {loading && !profile ? (
-        <div className="loading-block">
-          <span className="skeleton-line" />
-          <span className="skeleton-line" />
-          <span className="skeleton-line" style={{ width: "70%" }} />
-        </div>
-      ) : profile ? (
-        <>
-          <section className="section taste-grid">
-            <div>
-              <header className="section-head section-head--tight">
-                <div>
-                  <p className="eyebrow">Genre affinity</p>
-                  <h2 className="section-title">What you reach for</h2>
-                </div>
-                <span className="section-head__side">± your average</span>
-              </header>
-              <div className="affinity-chart">
-                {profile.genres.map((genre) => {
-                  const magnitude = Math.abs(genre.affinity) / maxAffinity;
-                  return (
-                    <div className="affinity-row" key={genre.name}>
-                      <span className="affinity-row__name">{genre.name}</span>
-                      <div className="affinity-row__track" aria-hidden="true">
-                        <span className="affinity-row__zero" />
-                        <span
-                          className={`affinity-row__bar ${genre.affinity >= 0 ? "is-positive" : "is-negative"}`}
-                          style={{ width: `${magnitude * 50}%` }}
-                        />
-                      </div>
-                      <span className="affinity-row__value">
-                        {genre.affinity >= 0 ? "+" : ""}
-                        {genre.affinity.toFixed(2)}
-                      </span>
-                      <span className="affinity-row__count">{genre.count}</span>
-                    </div>
-                  );
-                })}
+        {!hasTaste ? (
+          <EmptyState
+            eyebrow="A clean slate"
+            title="Your taste is still a rumour."
+            body="Love a few films and this page becomes a portrait of what you gravitate toward — the genres, people, eras, and odd little fixations."
+            icon={<HeartIcon size={28} />}
+            action={
+              <Link to="/" className="btn btn--primary">
+                Pick three films
+              </Link>
+            }
+          />
+        ) : (
+          <>
+            <section className="taste-summary">
+              <div className="taste-stat">
+                <span className="taste-stat__value">{loves.length}</span>
+                <span className="taste-stat__label">loved</span>
               </div>
-            </div>
+              <div className="taste-stat">
+                <span className="taste-stat__value">{passes.length}</span>
+                <span className="taste-stat__label">passed</span>
+              </div>
+              <div className="taste-stat">
+                <span className="taste-stat__value">{taste.watchlist.length}</span>
+                <span className="taste-stat__label">saved</span>
+              </div>
+              <div className="taste-summary__signals">
+                <p className="eyebrow">The short version</p>
+                <p>{summaryLine(profile, loves.length)}</p>
+              </div>
+            </section>
 
-            <div>
-              <header className="section-head section-head--tight">
-                <div>
-                  <p className="eyebrow">Decades</p>
-                  <h2 className="section-title">When you watch</h2>
-                </div>
-              </header>
-              <div className="decade-chart">
-                {[...profile.decades]
-                  .sort((a, b) => a.decade - b.decade)
-                  .map((decade) => (
-                  <div className="decade-row" key={decade.decade}>
-                    <span className="decade-row__label">{decadeLabel(decade.decade)}</span>
-                    <div className="decade-row__track">
-                      <span
-                        className="decade-row__bar"
-                        style={{ width: `${(decade.count / maxDecade) * 100}%` }}
-                      />
+            <div className="taste-layout">
+              <div className="taste-main">
+                <section className="taste-section">
+                  <div className="taste-section__head">
+                    <div>
+                      <p className="eyebrow">Signals</p>
+                      <h2>What keeps showing up</h2>
                     </div>
-                    <span className="decade-row__count">{decade.count}</span>
+                    {taste.ready ? (
+                      <span className="taste-section__meta">{plural(Object.keys(taste.ratings).length, "rating")}</span>
+                    ) : null}
                   </div>
-                ))}
-                {profile.decades.length === 0 ? (
-                  <p className="empty-note">No decade data for these films.</p>
+                  {loading && !profile ? (
+                    <div className="signal-loading">
+                      <Skeleton className="skeleton--line" />
+                      <Skeleton className="skeleton--line skeleton--short" />
+                      <Skeleton className="skeleton--line" />
+                    </div>
+                  ) : profile ? (
+                    <div className="signal-columns">
+                      <div>
+                        <h3>Genres</h3>
+                        <SignalBars items={profile.genres.slice(0, 6)} />
+                      </div>
+                      <div>
+                        <h3>Eras</h3>
+                        <SignalBars items={profile.decades.map((item) => ({ name: `${item.name}s`, count: item.count })).slice(0, 5)} />
+                      </div>
+                      <div>
+                        <h3>People</h3>
+                        <div className="signal-chips">
+                          {profile.directors.slice(0, 6).map((item) => (
+                            <span className="signal" key={item.name}>
+                              {item.name}
+                            </span>
+                          ))}
+                          {!profile.directors.length ? <span className="muted">No strong director signal yet.</span> : null}
+                        </div>
+                      </div>
+                      <div>
+                        <h3>Details &amp; moods</h3>
+                        <div className="signal-chips">
+                          {profile.keywords.slice(0, 10).map((item) => (
+                            <span className="signal" key={item.name}>
+                              {item.name}
+                            </span>
+                          ))}
+                          {!profile.keywords.length ? <span className="muted">Keep tapping to sharpen this.</span> : null}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="muted">Taste signals are unavailable right now.</p>
+                  )}
+                </section>
+
+                <section className="taste-section">
+                  <div className="taste-section__head">
+                    <div>
+                      <p className="eyebrow">The films you love</p>
+                      <h2>A good place to start</h2>
+                    </div>
+                    <span className="taste-section__meta">{plural(loves.length, "film")}</span>
+                  </div>
+                  <div className="film-grid film-grid--taste">
+                    {loves.map((film, index) => (
+                      <FilmCard key={film.id} film={film} priority={index < 4} />
+                    ))}
+                  </div>
+                  {!loves.length ? (
+                    <p className="muted">No loved films yet — tap a heart to give the profile some shape.</p>
+                  ) : null}
+                </section>
+
+                {passes.length ? (
+                  <section className="taste-section">
+                    <div className="taste-section__head">
+                      <div>
+                        <p className="eyebrow">The other direction</p>
+                        <h2>Not for me</h2>
+                      </div>
+                      <span className="taste-section__meta">{plural(passes.length, "film")}</span>
+                    </div>
+                    <div className="passed-list">
+                      {passes.map((film) => (
+                        <div className="passed-item" key={film.id}>
+                          <span className="passed-item__title">{film.title}</span>
+                          <span className="passed-item__year">{film.year}</span>
+                          <button
+                            type="button"
+                            className="text-link"
+                            onClick={() => {
+                              toggleRating(film, -1);
+                            }}
+                          >
+                            Undo
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
                 ) : null}
               </div>
-            </div>
-          </section>
 
-          <section className="section">
-            <header className="section-head">
-              <div>
-                <p className="eyebrow">Highest marks</p>
-                <h2 className="section-title">The films carrying the profile</h2>
-              </div>
-            </header>
-            <div className="grid grid--five">
-              {profile.topRated.map((movie) => (
-                <MovieCard key={movie.id} movie={movie} />
-              ))}
-            </div>
-          </section>
-        </>
-      ) : null}
+              <aside className="taste-aside">
+                <section className="aside-card account-card">
+                  <p className="eyebrow">Account</p>
+                  {taste.user ? (
+                    <>
+                      <div className="account-card__who">
+                        <span className="account-card__avatar">{taste.user.email.slice(0, 1).toUpperCase()}</span>
+                        <div>
+                          <strong>{taste.user.email}</strong>
+                          <span>Synced across devices</span>
+                        </div>
+                      </div>
+                      <div className="account-card__actions">
+                        <button type="button" className="btn btn--secondary btn--small" onClick={() => void signOut()}>
+                          <LogOutIcon size={15} /> Sign out
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="account-card__who">
+                        <span className="account-card__avatar account-card__avatar--guest">
+                          <UserIcon size={19} />
+                        </span>
+                        <div>
+                          <strong>Guest</strong>
+                          <span>Saved on this device</span>
+                        </div>
+                      </div>
+                      <button type="button" className="btn btn--primary btn--small btn--wide" onClick={() => setAccountOpen(true)}>
+                        Save your taste
+                      </button>
+                      <p className="account-card__fine">Optional. Guest mode keeps working.</p>
+                    </>
+                  )}
+                </section>
 
-      <section className="data-panel">
-        <div>
-          <p className="eyebrow">Your data</p>
-          <h2 className="data-panel__title">Local by default.</h2>
-          <p>
-            Ratings and watchlist entries live in this browser’s local storage.
-            The recommendation endpoint is stateless: it scores a request and
-            stores nothing. Export a copy if you want one.
-          </p>
-        </div>
-        <div className="data-panel__actions">
-          <button type="button" className="btn" onClick={download}>
-            Export ratings
-          </button>
-          <button type="button" className="btn btn--danger" onClick={reset}>
-            Reset everything
-          </button>
-        </div>
-      </section>
+                <section className="aside-card">
+                  <p className="eyebrow">Settings</p>
+                  <label className="setting-row">
+                    <span>
+                      <strong>Streaming region</strong>
+                      <em>Used for “where to watch”.</em>
+                    </span>
+                    <select value={taste.region} onChange={(event) => setRegion(event.target.value)}>
+                      {REGIONS.map((code) => (
+                        <option key={code} value={code}>
+                          {regionName(code)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="setting-actions">
+                    <button type="button" className="btn btn--secondary btn--small" onClick={download}>
+                      <DownloadIcon size={15} /> Export taste
+                    </button>
+                    <button type="button" className="btn btn--ghost btn--small" onClick={() => void reset()}>
+                      <TrashIcon size={15} /> Reset
+                    </button>
+                  </div>
+                </section>
+
+                <section className="aside-card aside-card--note">
+                  <p className="eyebrow">A note on the model</p>
+                  <p>
+                    Matinee compares the films you love with every film in the catalogue using
+                    genres, keywords, cast, director, and era. Your ratings are the only thing that
+                    shapes the result. No tracking, no demographic guesses.
+                  </p>
+                  <Link to="/how-it-works" className="text-link">
+                    How it works
+                  </Link>
+                </section>
+              </aside>
+            </div>
+          </>
+        )}
+      </div>
+
+      <AuthModal open={accountOpen} onClose={() => setAccountOpen(false)} />
     </div>
   );
+}
+
+function SignalBars({ items }: { items: { name: string; count: number }[] }) {
+  const max = Math.max(1, ...items.map((item) => item.count));
+  if (!items.length) return <p className="muted">Not enough signal yet.</p>;
+  return (
+    <div className="signal-bars">
+      {items.map((item) => (
+        <div className="signal-bar" key={item.name}>
+          <span className="signal-bar__name">{item.name}</span>
+          <span className="signal-bar__track">
+            <span className="signal-bar__fill" style={{ width: `${Math.max(8, (item.count / max) * 100)}%` }} />
+          </span>
+          <span className="signal-bar__count">{item.count}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function summaryLine(profile: TasteProfile | null, loves: number): string {
+  if (!profile) return "Still reading the room.";
+  const genres = profile.genres.slice(0, 2).map((item) => item.name.toLowerCase());
+  const keyword = profile.keywords[0]?.name;
+  const director = profile.directors[0]?.name;
+  const era = profile.decades[0]?.name;
+  const parts: string[] = [];
+  if (genres.length) parts.push(genres.join(" and "));
+  if (keyword) parts.push(`a soft spot for ${keyword}`);
+  if (director) parts.push(`${director} films`);
+  if (era) parts.push(`the ${era}s`);
+  const strongest = parts.slice(0, 3);
+  if (!strongest.length) return "Keep tapping hearts and the shape will emerge.";
+  const list =
+    strongest.length === 1
+      ? strongest[0]
+      : strongest.length === 2
+        ? `${strongest[0]} and ${strongest[1]}`
+        : `${strongest.slice(0, -1).join(", ")}, and ${strongest[strongest.length - 1]}`;
+  return `Across ${plural(loves, "loved film")}, the strongest ${
+    strongest.length === 1 ? "thread is" : "threads are"
+  } ${list}.`;
 }
