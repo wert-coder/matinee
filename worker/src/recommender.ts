@@ -1939,7 +1939,7 @@ export class Recommender {
       return {
         taste,
         hero: null,
-        rows: fallback.rows,
+        rows: fallback.rows.slice(0, 2),
         starters: fallback.starters,
         generatedAt: new Date().toISOString(),
       };
@@ -2283,7 +2283,7 @@ export class Recommender {
       return {
         taste,
         hero,
-        rows: fallback.rows,
+        rows: fallback.rows.slice(0, 2),
         starters: fallback.starters,
         generatedAt: new Date().toISOString(),
       };
