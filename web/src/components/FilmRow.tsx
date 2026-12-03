@@ -16,9 +16,10 @@ interface Props {
   showReason?: boolean;
   seeAllHref?: string;
   priority?: boolean;
+  note?: string;
 }
 
-export function FilmRow({ title, subtitle, items, showReason = false, seeAllHref, priority = false }: Props) {
+export function FilmRow({ title, subtitle, items, showReason = false, seeAllHref, priority = false, note }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
 
   if (!items.length) return null;
@@ -58,6 +59,14 @@ export function FilmRow({ title, subtitle, items, showReason = false, seeAllHref
             <FilmCard film={film} pick={pick} showReason={showReason} priority={priority && index < 4} />
           </div>
         ))}
+        {note ? (
+          <div className="film-row__note">
+            <p>{note}</p>
+            <Link to="/browse" className="text-link">
+              Browse films
+            </Link>
+          </div>
+        ) : null}
       </div>
     </section>
   );

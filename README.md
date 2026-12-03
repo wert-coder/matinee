@@ -2,7 +2,7 @@
 
 Film discovery that learns from what you love.
 
-Love a few films and Matinee builds a current, personal feed: real posters, a plain-language
+Love one film and Matinee builds a current, personal feed: real posters, a plain-language
 reason for every pick, and where to stream it. No quiz, no chatbot, no five-film gate.
 
 **Live:** [matinee.wert-coder.workers.dev](https://matinee.wert-coder.workers.dev)
@@ -11,7 +11,7 @@ reason for every pick, and where to stream it. No quiz, no chatbot, no five-film
 
 ## What it does
 
-- **Starts instantly.** Guest mode works from the first heart. Three loved films are enough to
+- **Starts instantly.** Guest mode works from the first heart. One loved film is enough to
   give the feed a direction; every tap after that sharpens it.
 - **Responds visibly.** Love, “Not for me,” and the watchlist all change the next feed. The
   reason under a pick names the actual signal it shares with a film you loved.
@@ -29,20 +29,23 @@ reason for every pick, and where to stream it. No quiz, no chatbot, no five-film
 Matinee is a content-based recommender with a legible scoring path.
 
 1. **A film becomes weighted signals.** Genres, keywords, director, principal cast, decade,
-   language, and runtime bucket. Rare signals carry more weight through an IDF term, and the
-   signal type itself has a weight: director 1.8, keyword 1.2, genre 1.0, cast 0.85, decade 0.6,
-   language 0.5, runtime 0.35.
-2. **Your taste becomes a vector.** Loved films add their signal vectors; passed films subtract
-   42% of theirs. The result is normalised, so the profile is about direction rather than volume.
-3. **Each candidate is scored.** 70% cosine fit with the taste vector, 14% Bayesian rating
-   quality, 10% freshness, 6% popularity. With no ratings yet, the feed falls back to quality,
-   freshness, and popularity only.
-4. **Rows have rules.** “More like …” rows follow one loved film; general rows require a minimum
-   cosine and an established audience signal. Near-duplicates are removed, and rows limit repeats
-   from the same director.
-5. **Reasons are generated from shared evidence.** Director, genre, cast, keyword, language,
-   decade, and runtime are checked in that order. Generic “English-language” and runtime reasons
-   are suppressed. The film page explains the profile fit in the same language.
+   language, and runtime bucket. Keywords are weighted by rarity, so “slow-burn neo-noir” carries
+   more evidence than “drama.”
+2. **Each loved film becomes a seed.** Matinee compares every candidate against each seed and
+   keeps the strongest shared evidence. A pick needs a real anchor: the same director, a shared
+   lead or top-billed cast member, two or more specific keywords plus a shared genre, a rare
+   keyword plus genre and shared non-English language, or multiple top-cast names. Supporting-cast
+   matches and genre-only matches never qualify.
+3. **Candidates are ranked, then rows are built.** The score blends evidence strength, rating
+   quality, freshness, streaming availability, popularity, and confidence. “More like …” rows
+   follow one loved film; general rows require enough evidence and an established audience.
+   Director, actor, and franchise caps are hard limits, even when a row is short.
+4. **Reasons are generated from the winning evidence.** A director, a lead actor, a pair of
+   keywords, or a shared language. If the evidence is too thin, the app says so and shows a
+   clearly labelled editorial shelf instead of inventing a reason.
+5. **Feedback changes the next feed.** Loved films add evidence; passed films subtract it and are
+   excluded. The watchlist is excluded too. The film page explains the same evidence when there
+   is enough of it.
 
 There is no collaborative filtering and no “people like you” layer. The only behavioural input
 is the ratings and watchlist you create.

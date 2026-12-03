@@ -25,8 +25,8 @@ export function HowItWorks() {
               <h2>You leave a trail.</h2>
               <p>
                 A heart means “more like this.” An <XIcon size={13} /> means “less like this.” A
-                bookmark is just for you. Three hearts are enough to find a direction; every tap
-                after that sharpens the edges.
+                bookmark is just for you. One heart is enough to find a direction; every tap after
+                that sharpens the edges.
               </p>
             </div>
           </div>
@@ -101,7 +101,7 @@ export function HowItWorks() {
               <li>A finite, English-language-leaning catalogue</li>
               <li>Keywords can be noisy</li>
               <li>Streaming rights vary by region</li>
-              <li>Three films are a direction, not a verdict</li>
+              <li>One film is a direction, not a verdict</li>
             </ul>
             <p>More ratings and more variety in what you love both help.</p>
           </div>
@@ -147,11 +147,11 @@ export function HowItWorks() {
         <section className="how-cta">
           <div>
             <p className="eyebrow">Enough theory</p>
-            <h2>Pick three films you love.</h2>
+            <h2>Pick a film you love.</h2>
             <p>The feed will explain itself.</p>
           </div>
           <Link to="/" className="btn btn--primary">
-            Start with three
+            Start with one
           </Link>
         </section>
 

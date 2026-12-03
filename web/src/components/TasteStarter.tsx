@@ -7,7 +7,6 @@ import { Poster } from "./Poster";
 export function TasteStarter({ films }: { films: Film[] }) {
   const taste = useTaste();
   const loves = Object.values(taste.ratings).filter((value) => value === 1).length;
-  const remaining = Math.max(0, 3 - loves);
 
   if (!films.length) return null;
 
@@ -16,22 +15,20 @@ export function TasteStarter({ films }: { films: Film[] }) {
       <div className="starter__intro">
         <p className="eyebrow">Start here</p>
         <h2 id="starter-title">
-          Pick three.
+          Love one.
           <br />
-          We&apos;ll do the rest.
+          We&apos;ll take it from there.
         </h2>
         <p>
-          Love a few films and Matinee starts reading the threads between them — the
-          directors, moods, eras, and strange little details. No quiz.
+          One heart is enough. Matinee starts reading the threads between films — the directors,
+          moods, eras, and strange little details. Every tap after that sharpens the feed.
         </p>
-        <div className="starter__progress" aria-label={`${Math.min(loves, 3)} of 3 films loved`}>
-          {[0, 1, 2].map((index) => (
-            <span key={index} className={`starter__pip ${loves > index ? "is-filled" : ""}`}>
-              {loves > index ? <CheckIcon size={13} /> : index + 1}
-            </span>
-          ))}
+        <div className="starter__progress" aria-label="One loved film is enough to start">
+          <span className={`starter__pip ${loves > 0 ? "is-filled" : ""}`}>
+            {loves > 0 ? <CheckIcon size={13} /> : <HeartIcon size={13} />}
+          </span>
           <span className="starter__progress-copy">
-            {remaining > 0 ? `${remaining} more to see your taste` : "Taste found. Keep going."}
+            {loves > 0 ? "Taste found. Keep going." : "One heart is enough to start."}
           </span>
         </div>
         <Link to="/taste" className="text-link">
