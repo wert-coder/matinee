@@ -1,0 +1,75 @@
+{
+  "built": "2026-12-03",
+  "dataset": {
+    "name": "MovieLens 25M",
+    "ratings": 24443328,
+    "users": 162533,
+    "films": 10326,
+    "sparsity": 0.98544,
+    "source": "https://grouplens.org/datasets/movielens/25m/"
+  },
+  "model": {
+    "kind": "biased matrix factorisation",
+    "factors": 128,
+    "lambdaP": 10.0,
+    "lambdaU": 10.0,
+    "lambdaI": 10.0,
+    "mu": 3.543231,
+    "weights": {
+      "quality": 0.0,
+      "genre": 0.4,
+      "popularity": 0.0
+    },
+    "quantisation": "int8, symmetric, per-dimension scale"
+  },
+  "evaluation": {
+    "protocol": {
+      "split": "last rating per viewer held out, second-last for validation",
+      "candidates": "full catalogue minus each viewer's rated films",
+      "users": 4000,
+      "testUsers": 2000
+    },
+    "test": {
+      "model": {
+        "ndcg10": 0.0247,
+        "hr10": 0.0465,
+        "mrr10": 0.0181
+      },
+      "cfOnly": {
+        "ndcg10": 0.0235,
+        "hr10": 0.0435,
+        "mrr10": 0.0174
+      },
+      "popularity": {
+        "ndcg10": 0.0236,
+        "hr10": 0.0445,
+        "mrr10": 0.0172
+      }
+    }
+  },
+  "genres": [
+    "Action",
+    "Adventure",
+    "Animation",
+    "Children",
+    "Comedy",
+    "Crime",
+    "Documentary",
+    "Drama",
+    "Fantasy",
+    "Film Noir",
+    "Horror",
+    "IMAX",
+    "Musical",
+    "Mystery",
+    "Romance",
+    "Science Fiction",
+    "Thriller",
+    "War",
+    "Western"
+  ],
+  "artifacts": {
+    "model": "model.bin",
+    "catalog": "catalog.json"
+  }
+}

@@ -1,0 +1,14 @@
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/model/meta.json
+  Cache-Control: public, max-age=300
+
+/model/catalog.json
+  Cache-Control: public, max-age=3600
+
+/model/model.bin
+  Cache-Control: public, max-age=3600
+
+/
+  Cache-Control: public, max-age=0, must-revalidate
