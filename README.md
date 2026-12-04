@@ -12,7 +12,8 @@ reason for every pick, and where to stream it. No quiz, no chatbot, no five-film
 ## What it does
 
 - **Starts instantly.** Guest mode works from the first heart. One loved film is enough to
-  give the feed a direction; every tap after that sharpens it.
+  give the feed a direction; every tap after that sharpens it. If no candidate clears the
+  evidence bar, Matinee says so instead of forcing a genre-only match.
 - **Responds visibly.** Love, “Not for me,” and the watchlist all change the next feed. The
   reason under a pick names the actual signal it shares with a film you loved.
 - **Uses a current catalogue.** Recommendations come from TMDB, not a frozen research dataset.
@@ -40,9 +41,10 @@ Matinee is a content-based recommender with a legible scoring path.
    quality, freshness, streaming availability, popularity, and confidence. “More like …” rows
    follow one loved film; general rows require enough evidence and an established audience.
    Director, actor, and franchise caps are hard limits, even when a row is short.
-4. **Reasons are generated from the winning evidence.** A director, a lead actor, a pair of
-   keywords, or a shared language. If the evidence is too thin, the app says so and shows a
-   clearly labelled editorial shelf instead of inventing a reason.
+4. **Reasons are generated from the winning evidence.** A director, a shared lead or top-billed
+   actor, a pair of specific keywords, or a rare keyword within a shared language and genre. If
+   the evidence is too thin, the app says so and shows at most two clearly labelled editorial
+   rows instead of inventing a reason.
 5. **Feedback changes the next feed.** Loved films add evidence; passed films subtract it and are
    excluded. The watchlist is excluded too. The film page explains the same evidence when there
    is enough of it.
@@ -56,7 +58,7 @@ is the ratings and watchlist you create.
 | --- | --- |
 | Web | React 19, Vite, TypeScript, hand-written CSS |
 | API | Cloudflare Worker, Workers Assets, TypeScript |
-| Accounts | Cloudflare D1, cookie sessions, PBKDF2 password hashes |
+| Accounts | Cloudflare D1, cookie sessions, versioned PBKDF2-SHA256 hashes |
 | Catalogue | TMDB API, with JustWatch availability supplied through TMDB |
 | Type | Instrument Sans, Inter, IBM Plex Mono via Fontsource |
 
@@ -85,10 +87,16 @@ refreshes. Guest ratings, browsing, and recommendations work without it.
 ```bash
 npm run check       # typecheck the web app and Worker
 npm run build       # typecheck and build to dist/
+npm test            # recommender invariants and API tests (build first)
+npm run test:ui     # Playwright browser smoke test (build first)
 npm run db:local    # apply worker/schema.sql to local D1
 npm run screens     # regenerate docs screenshots (run the app first)
 npm run catalogue   # rebuild web/public/data/catalogue.json from TMDB
 ```
+
+The API and UI suites start their own Worker on a free port with an isolated D1 database, so
+they never touch your development data. CI installs Chromium and runs all three suites before a
+deploy.
 
 ## The catalogue
 
@@ -114,7 +122,13 @@ Streaming availability changes often; rebuild the catalogue when “where to wat
 
 Guest state lives under `matinee.v2` in `localStorage`. Creating an account merges the guest
 ratings and watchlist into D1, then restores them with a signed session cookie. Passwords are
-hashed with PBKDF2-SHA256 and a per-user salt. There is no email verification, analytics, or
+hashed with versioned PBKDF2-SHA256 at 100,000 iterations — the production Workers Web Crypto
+ceiling — and a per-user salt; hashes from older builds are upgraded on the next successful
+sign-in. Login, signup, and account deletion are rate limited per client address. Signing out
+clears account-owned taste from the browser.
+
+The account dialog can download a JSON export of ratings and watchlist, or permanently delete
+the account after confirming the password. There is no email verification, analytics, or
 advertising script.
 
 The schema is in [`worker/schema.sql`](worker/schema.sql):
@@ -138,14 +152,16 @@ npm run deploy
 
 If you create a new D1 database, update `database_id` in `worker/wrangler.jsonc` first.
 
-The GitHub Actions workflow runs typecheck and build, applies the idempotent D1 schema, syncs an
-optional TMDB token, then deploys with Wrangler. Add these repository secrets to enable it:
+The GitHub Actions workflow runs typecheck, build, recommender/API tests, and the Playwright smoke
+test, applies the idempotent D1 schema, syncs an optional TMDB token, then deploys with Wrangler.
+Add these repository secrets to enable it:
 
 - `CLOUDFLARE_API_TOKEN`
 - `CLOUDFLARE_ACCOUNT_ID`
 - `TMDB_TOKEN` (optional, enables live TMDB fallback)
 
-Without the Cloudflare secrets the workflow stops after the build and skips deployment.
+Without the Cloudflare secrets the workflow still runs the checks and tests, then skips
+deployment.
 
 ## Project layout
 
@@ -154,6 +170,7 @@ web/src/              React app, store, pages, components, styles
 web/public/data/      Bundled catalogue and metadata
 worker/src/           API routes, recommender, D1 auth
 worker/schema.sql     D1 tables and indexes
+tests/                Recommender invariants, API, and Playwright smoke tests
 scripts/              TMDB catalogue builder, social card, screenshots
 docs/                 Product screenshots used by this README
 ```

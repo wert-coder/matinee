@@ -8,7 +8,7 @@ import { FilmCard } from "../components/FilmCard";
 import { RowSkeleton } from "../components/Skeleton";
 
 export function Watchlist() {
-  const { catalogue } = useCatalogue();
+  const { catalogue, error, retry } = useCatalogue();
   const taste = useTaste();
   const films = watchlistFilms(taste);
 
@@ -38,7 +38,19 @@ export function Watchlist() {
           ) : null}
         </header>
 
-        {!catalogue ? (
+        {!catalogue && error ? (
+          <EmptyState
+            eyebrow="Couldn't load"
+            title="The shelves didn't arrive."
+            body={error}
+            icon={<BookmarkIcon size={28} />}
+            action={
+              <button type="button" className="btn btn--primary" onClick={retry}>
+                Try again
+              </button>
+            }
+          />
+        ) : !catalogue ? (
           <RowSkeleton cards={6} />
         ) : films.length ? (
           <>

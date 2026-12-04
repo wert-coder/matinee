@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import test, { after, before } from "node:test";
+import { chromium } from "playwright";
+import { startServer } from "./helpers/server.mjs";
+
+let server;
+let browser;
+
+before(async () => {
+  server = await startServer();
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await browser?.close();
+  await server?.stop();
+});
+
+test("guest discovery, search, and account session flow", async () => {
+  const stamp = Date.now();
+  const email = `ui-${stamp}@example.com`;
+  const password = "matinee-ui-password";
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+    // Keep this run's auth rate-limit bucket separate from other local suites.
+    extraHTTPHeaders: { "cf-connecting-ip": `192.0.2.${(stamp % 200) + 1}` },
+  });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") consoleErrors.push(message.text());
+  });
+
+  try {
+    await page.goto(server.base, { waitUntil: "domcontentloaded" });
+    await page.locator("#welcome-title").waitFor({ timeout: 15_000 });
+    assert.match(await page.locator("#welcome-title").textContent(), /Find something/i);
+    assert.equal(
+      await page.locator(".account-trigger").getAttribute("aria-label"),
+      "Guest account, save your taste",
+    );
+
+    await page.locator('.topnav__link[href="/browse"]').click();
+    await page.getByRole("heading", { name: "Find your next favorite." }).waitFor({
+      timeout: 15_000,
+    });
+    await page.locator(".film-grid .film-card").first().waitFor({ timeout: 15_000 });
+
+    const search = page.getByRole("button", { name: "Search films" });
+    await search.click();
+    const input = page.getByRole("combobox", { name: "Search for a film" });
+    await input.waitFor({ timeout: 10_000 });
+    await input.fill("Parasite");
+    const result = page.locator(".palette__result", { hasText: "Parasite" }).first();
+    await result.waitFor({ timeout: 15_000 });
+    await input.press("Enter");
+    await page.waitForURL(/\/film\/\d+$/, { timeout: 15_000 });
+    await page.locator("#film-title").waitFor({ timeout: 15_000 });
+    assert.match(await page.locator("#film-title").textContent(), /Parasite/);
+
+    await page.locator(".account-trigger").click();
+    const dialog = page.getByRole("dialog", { name: "Save your taste" });
+    await dialog.waitFor({ timeout: 10_000 });
+    const emailInput = dialog.getByLabel("Email");
+    await page.waitForTimeout(120);
+    assert.equal(
+      await emailInput.evaluate((element) => element === document.activeElement),
+      true,
+      "the account dialog focuses its first field",
+    );
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached", timeout: 5_000 });
+    assert.equal(
+      await page.locator(".account-trigger").evaluate((element) => element === document.activeElement),
+      true,
+      "the account dialog returns focus to its trigger",
+    );
+
+    await page.locator(".account-trigger").click();
+    const signupDialog = page.getByRole("dialog", { name: "Save your taste" });
+    await signupDialog.getByLabel("Email").fill(email);
+    await signupDialog.getByLabel("Password").fill(password);
+    const [signupResponse] = await Promise.all([
+      page.waitForResponse(
+        (response) => response.url().includes("/api/auth/signup"),
+        { timeout: 30_000 },
+      ),
+      signupDialog.getByRole("button", { name: "Create account" }).click(),
+    ]);
+    assert.equal(
+      signupResponse.status(),
+      200,
+      `signup failed (${signupResponse.status()}): ${await signupResponse.text()}`,
+    );
+    await signupDialog.waitFor({ state: "detached", timeout: 20_000 });
+    await page.waitForFunction(
+      (address) =>
+        document.querySelector(".account-trigger")?.getAttribute("aria-label") === `Account for ${address}`,
+      email,
+      { timeout: 15_000 },
+    );
+
+    await page.locator(".account-trigger").click();
+    const accountDialog = page.getByRole("dialog", { name: "Your account" });
+    await accountDialog.getByText("Your taste is synced.").waitFor({ timeout: 15_000 });
+    assert.equal(await accountDialog.locator(".account__email").textContent(), email);
+    assert.equal(
+      await accountDialog.getByRole("button", { name: "Download my data" }).count(),
+      1,
+    );
+    await accountDialog.getByRole("button", { name: "Close" }).click();
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForFunction(
+      (address) =>
+        document.querySelector(".account-trigger")?.getAttribute("aria-label") === `Account for ${address}`,
+      email,
+      { timeout: 15_000 },
+    );
+
+    await page.locator(".account-trigger").click();
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector(".account-trigger")?.getAttribute("aria-label") ===
+        "Guest account, save your taste",
+      undefined,
+      { timeout: 15_000 },
+    );
+
+    assert.deepEqual(pageErrors, [], "the page has no uncaught errors");
+    assert.deepEqual(
+      consoleErrors.filter((message) => /Content Security Policy/i.test(message)),
+      [],
+      "the app runs without CSP violations",
+    );
+  } finally {
+    await context.close();
+  }
+});

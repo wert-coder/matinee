@@ -110,10 +110,12 @@ export function useSimilar(film: Film | null) {
   const [picks, setPicks] = useState<Pick[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!film) {
       setPicks([]);
+      setError(null);
       return;
     }
     const controller = new AbortController();
@@ -132,15 +134,17 @@ export function useSimilar(film: Film | null) {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [film]);
+  }, [film, attempt]);
 
-  return { picks, loading, error };
+  return { picks, loading, error, reload: () => setAttempt((value) => value + 1) };
 }
 
 export function useExplain(film: Film | null) {
   const taste = useTaste();
   const [data, setData] = useState<ExplainResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   const likes = useMemo(() => likedFilms(taste), [taste]);
   const passes = useMemo(() => passedFilms(taste), [taste]);
@@ -148,23 +152,28 @@ export function useExplain(film: Film | null) {
   useEffect(() => {
     if (!film || !likes.length) {
       setData(null);
+      setError(null);
+      setLoading(false);
       return;
     }
     const controller = new AbortController();
     setLoading(true);
+    setError(null);
     api
       .explain(film, likes, passes, controller.signal)
       .then((response) => {
         if (!controller.signal.aborted) setData(response);
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setData(null);
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        setData(null);
+        setError(reason instanceof Error ? reason.message : "Couldn't read the threads between this film and your taste.");
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [film, likes, passes]);
+  }, [film, likes, passes, attempt]);
 
-  return { data, loading };
+  return { data, loading, error, reload: () => setAttempt((value) => value + 1) };
 }

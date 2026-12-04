@@ -20,7 +20,7 @@ import { TasteStarter } from "../components/TasteStarter";
 import { EmptyState } from "../components/EmptyState";
 
 export function Discover() {
-  const { catalogue, byId, error: catalogueError } = useCatalogue();
+  const { catalogue, byId, error: catalogueError, retry: retryCatalogue } = useCatalogue();
   const { data, loading, refreshing, error, reload } = useRecommendations();
   const taste = useTaste();
   const loves = Object.values(taste.ratings).filter((value) => value === 1).length;
@@ -36,8 +36,8 @@ export function Discover() {
           title="The catalogue didn't load."
           body="Matinee needs the film catalogue once to get started. Check your connection and try again."
           action={
-            <button type="button" className="btn btn--primary" onClick={() => window.location.reload()}>
-              Reload Matinee
+            <button type="button" className="btn btn--primary" onClick={retryCatalogue}>
+              Try again
             </button>
           }
         />
@@ -103,7 +103,9 @@ export function Discover() {
                       {signal}
                     </span>
                   ))}
-                  {!tasteSignals(data).length ? <span>Still taking shape</span> : null}
+                  {!tasteSignals(data).length ? (
+                    <span>{error ? "Feed unavailable" : "Still taking shape"}</span>
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -119,7 +121,7 @@ export function Discover() {
         </div>
       )}
 
-      {loves > 0 && !heroFilm && !hasPersonal && firstLove ? (
+      {loves > 0 && !error && !heroFilm && !hasPersonal && firstLove ? (
         <div className="container">
           <TasteNote film={firstLove} loves={loves} />
         </div>
@@ -130,7 +132,10 @@ export function Discover() {
           <div className="inline-error" role="alert">
             <div>
               <strong>Your picks didn&apos;t refresh.</strong>
-              <p>{error} The films below are from your last update.</p>
+              <p>
+                {error}{" "}
+                {data ? "The films below are from your last update." : "Nothing has been lost — try again."}
+              </p>
             </div>
             <button type="button" className="btn btn--secondary btn--small" onClick={reload}>
               Try again
@@ -165,7 +170,7 @@ export function Discover() {
           />
         ))}
 
-        {!rows.length ? (
+        {!rows.length && !error ? (
           <div className="discover-empty">
             <EmptyState
               eyebrow="A blank reel"

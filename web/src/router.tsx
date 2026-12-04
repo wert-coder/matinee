@@ -1,25 +1,67 @@
 import type { AnchorHTMLAttributes, MouseEvent, ReactNode } from "react";
 import { useEffect, useState } from "react";
 
-export function usePath(): string {
-  const [path, setPath] = useState(() =>
-    typeof window === "undefined" ? "/" : window.location.pathname,
-  );
+export interface Location {
+  pathname: string;
+  search: string;
+}
+
+if (typeof window !== "undefined" && "scrollRestoration" in window.history) {
+  window.history.scrollRestoration = "manual";
+}
+
+function currentLocation(): Location {
+  if (typeof window === "undefined") return { pathname: "/", search: "" };
+  return { pathname: window.location.pathname, search: window.location.search };
+}
+
+function scrollToPosition(top: number) {
+  // Route changes and history restores are not reading flows; never animate them.
+  window.scrollTo({ top, left: 0, behavior: "instant" as ScrollBehavior });
+}
+
+export function useLocation(): Location {
+  const [location, setLocation] = useState(currentLocation);
 
   useEffect(() => {
-    const update = () => setPath(window.location.pathname);
+    function update() {
+      setLocation(currentLocation());
+    }
     window.addEventListener("popstate", update);
     return () => window.removeEventListener("popstate", update);
   }, []);
 
-  return path;
+  // Restore after the destination has rendered, not before its layout exists.
+  useEffect(() => {
+    const scroll = window.history.state?.matineeScroll;
+    if (typeof scroll === "number") scrollToPosition(scroll);
+  }, [location]);
+
+  return location;
+}
+
+export function usePath(): string {
+  return useLocation().pathname;
 }
 
 export function navigate(to: string) {
-  if (to === window.location.pathname) return;
-  window.history.pushState({}, "", to);
+  const target = new URL(to, window.location.href);
+  const current = `${window.location.pathname}${window.location.search}`;
+  const next = `${target.pathname}${target.search}`;
+  if (next === current && !target.hash) {
+    scrollToPosition(0);
+    return;
+  }
+
+  // Remember where this entry was before leaving it so Back can return there.
+  window.history.replaceState(
+    { ...(window.history.state ?? {}), matineeScroll: window.scrollY },
+    "",
+    current,
+  );
+  window.history.pushState({ matineeScroll: 0 }, "", `${next}${target.hash}`);
   window.dispatchEvent(new PopStateEvent("popstate"));
-  window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+  scrollToPosition(0);
 }
 
 interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> {

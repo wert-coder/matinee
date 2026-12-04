@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { XIcon, UserIcon, LogOutIcon } from "../icons";
-import { signIn, signOut, signUp, useTaste } from "../store";
+import { createPortal } from "react-dom";
+import { useDialogFocus } from "../dialog";
+import { DownloadIcon, XIcon, UserIcon, LogOutIcon } from "../icons";
+import {
+  deleteAccount,
+  downloadExport,
+  signIn,
+  signOut,
+  signUp,
+  useTaste,
+} from "../store";
 
 interface Props {
   open: boolean;
@@ -14,24 +23,39 @@ export function AuthModal({ open, onClose }: Props) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const deleteInputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogFocus(open, dialogRef, inputRef, onClose);
 
   useEffect(() => {
-    if (!open) return;
     setError(null);
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 80);
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
+    if (!open) {
+      // Do not leave a previous user's credentials in a mounted dialog.
+      setEmail("");
+      setPassword("");
+      setDeleting(false);
+      setDeletePassword("");
     }
-    document.addEventListener("keydown", onKey);
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = previous;
-    };
-  }, [open, onClose]);
+  }, [open]);
+
+  useEffect(() => {
+    if (!deleting) return;
+    const timer = window.setTimeout(() => deleteInputRef.current?.focus(), 30);
+    return () => window.clearTimeout(timer);
+  }, [deleting]);
+
+  function onTabKey(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const next = mode === "signup" ? "login" : "signup";
+    setMode(next);
+    setError(null);
+    window.requestAnimationFrame(() => document.getElementById(`account-tab-${next}`)?.focus());
+  }
 
   if (!open) return null;
 
@@ -60,9 +84,30 @@ export function AuthModal({ open, onClose }: Props) {
     }
   }
 
-  return (
+  async function remove(event: React.FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      await deleteAccount(deletePassword);
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Couldn't delete your account.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return createPortal(
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="modal account-modal" role="dialog" aria-modal="true" aria-label={taste.user ? "Your account" : "Save your taste"}>
+      <div
+        ref={dialogRef}
+        className="modal account-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={taste.user ? "Your account" : "Save your taste"}
+        tabIndex={-1}
+      >
         <button type="button" className="modal__close icon-button" onClick={onClose} aria-label="Close">
           <XIcon size={20} />
         </button>
@@ -73,20 +118,88 @@ export function AuthModal({ open, onClose }: Props) {
               {taste.user.email.slice(0, 1).toUpperCase()}
             </div>
             <p className="eyebrow">Signed in</p>
-            <h2>Your taste is synced.</h2>
+            <h2>
+              {taste.syncError
+                ? "Your taste is waiting to sync."
+                : taste.saving || taste.outbox.length
+                  ? "Saving your taste…"
+                  : "Your taste is synced."}
+            </h2>
             <p className="account__email">{taste.user.email}</p>
             <p className="account__copy">
               Your ratings and watchlist are saved through Cloudflare D1, so they follow you to
               another browser.
+            </p>
+            <p className={taste.syncError ? "form-error" : "account__copy"} role="status">
+              {taste.syncError ??
+                (taste.saving || taste.outbox.length
+                  ? "Changes are queued and will sync automatically."
+                  : "All changes are synced.")}
             </p>
             <div className="account__stat">
               <span>{Object.keys(taste.ratings).length}</span> films rated
               <span className="account__dot" />
               <span>{taste.watchlist.length}</span> saved
             </div>
-            <button type="button" className="btn btn--secondary btn--wide" onClick={() => void logout()} disabled={busy}>
-              <LogOutIcon size={17} /> {busy ? "Signing out…" : "Sign out"}
-            </button>
+
+            {deleting ? (
+              <form className="account__form account__danger-zone" onSubmit={(event) => void remove(event)}>
+                <p className="account__danger-title">Delete this account?</p>
+                <p className="account__copy">
+                  This permanently removes your account, ratings, and watchlist. It cannot be undone.
+                </p>
+                <label>
+                  <span>Confirm with your password</span>
+                  <input
+                    ref={deleteInputRef}
+                    type="password"
+                    autoComplete="current-password"
+                    value={deletePassword}
+                    onChange={(event) => setDeletePassword(event.target.value)}
+                    required
+                  />
+                </label>
+                {error ? <p className="form-error" role="alert">{error}</p> : null}
+                <div className="account__confirm">
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--small"
+                    onClick={() => {
+                      setDeleting(false);
+                      setDeletePassword("");
+                      setError(null);
+                    }}
+                    disabled={busy}
+                  >
+                    Keep account
+                  </button>
+                  <button type="submit" className="btn btn--danger btn--small" disabled={busy}>
+                    {busy ? "Deleting…" : "Delete forever"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <div className="account__actions">
+                  <button type="button" className="btn btn--secondary btn--wide" onClick={downloadExport}>
+                    <DownloadIcon size={17} /> Download my data
+                  </button>
+                  <button type="button" className="btn btn--secondary btn--wide" onClick={() => void logout()} disabled={busy}>
+                    <LogOutIcon size={17} /> {busy ? "Signing out…" : "Sign out"}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="account__danger"
+                  onClick={() => {
+                    setDeleting(true);
+                    setError(null);
+                  }}
+                >
+                  Delete account…
+                </button>
+              </>
+            )}
           </div>
         ) : (
           <div className="account">
@@ -100,11 +213,14 @@ export function AuthModal({ open, onClose }: Props) {
               watchlist to another device.
             </p>
 
-            <div className="segmented" role="tablist" aria-label="Account access">
+            <div className="segmented" role="tablist" aria-label="Account access" onKeyDown={onTabKey}>
               <button
                 type="button"
                 role="tab"
+                id="account-tab-signup"
+                aria-controls="account-panel"
                 aria-selected={mode === "signup"}
+                tabIndex={mode === "signup" ? 0 : -1}
                 className={mode === "signup" ? "is-active" : ""}
                 onClick={() => {
                   setMode("signup");
@@ -116,7 +232,10 @@ export function AuthModal({ open, onClose }: Props) {
               <button
                 type="button"
                 role="tab"
+                id="account-tab-login"
+                aria-controls="account-panel"
                 aria-selected={mode === "login"}
+                tabIndex={mode === "login" ? 0 : -1}
                 className={mode === "login" ? "is-active" : ""}
                 onClick={() => {
                   setMode("login");
@@ -127,7 +246,13 @@ export function AuthModal({ open, onClose }: Props) {
               </button>
             </div>
 
-            <form className="account__form" onSubmit={(event) => void submit(event)}>
+            <form
+              className="account__form"
+              id="account-panel"
+              role="tabpanel"
+              aria-labelledby={`account-tab-${mode}`}
+              onSubmit={(event) => void submit(event)}
+            >
               <label>
                 <span>Email</span>
                 <input
@@ -168,6 +293,7 @@ export function AuthModal({ open, onClose }: Props) {
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

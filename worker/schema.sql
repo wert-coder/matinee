@@ -20,6 +20,14 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
 
+CREATE TABLE IF NOT EXISTS auth_attempts (
+  key TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  reset_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS auth_attempts_reset ON auth_attempts(reset_at);
+
 CREATE TABLE IF NOT EXISTS ratings (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   film_id INTEGER NOT NULL,
