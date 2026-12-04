@@ -8,12 +8,14 @@ import {
   ExternalIcon,
   HeartIcon,
   PlayIcon,
+  ShuffleIcon,
   StarIcon,
   XIcon,
   BookmarkIcon,
 } from "../icons";
-import { Link } from "../router";
+import { Link, navigate } from "../router";
 import { setRegion, toggleRating, toggleWatchlist, useTaste } from "../store";
+import { pickSurprise, readSurprisePool, rememberSurprisePool } from "../surprise";
 import type { Film, Pick } from "../types";
 import { FilmRow, type RowItem } from "../components/FilmRow";
 import { Poster } from "../components/Poster";
@@ -23,7 +25,7 @@ import { EmptyState } from "../components/EmptyState";
 import { Skeleton } from "../components/Skeleton";
 
 export function Film({ id }: { id: number }) {
-  const { byId } = useCatalogue();
+  const { catalogue, byId } = useCatalogue();
   const { film, providers, loading, error } = useFilmData(id);
   const { picks, error: similarError, reload: retrySimilar } = useSimilar(film);
   const {
@@ -60,14 +62,39 @@ export function Film({ id }: { id: number }) {
     );
   }
 
-  const rating = taste.ratings[film.id];
-  const saved = taste.watchlist.includes(film.id);
+  const currentFilm: Film = film;
+  const rating = taste.ratings[currentFilm.id];
+  const saved = taste.watchlist.includes(currentFilm.id);
   const similar: RowItem[] = picks
     .map((pick: Pick): RowItem | null => {
       const similarFilm = byId.get(pick.id);
       return similarFilm ? { film: similarFilm, pick } : null;
     })
     .filter((item): item is RowItem => item !== null);
+  const canSurprise = Boolean(catalogue) || picks.length > 0;
+
+  function surpriseAgain() {
+    const remembered = readSurprisePool()
+      .map((filmId) => byId.get(filmId))
+      .filter((candidate): candidate is Film => Boolean(candidate));
+    const similarPool = picks
+      .map((pick) => byId.get(pick.id))
+      .filter((candidate): candidate is Film => Boolean(candidate));
+    const fallbackPool = (catalogue?.films ?? []).filter(
+      (candidate) =>
+        candidate.id !== currentFilm.id &&
+        taste.ratings[candidate.id] !== -1 &&
+        candidate.voteCount >= 250 &&
+        candidate.voteAverage >= 6.4,
+    );
+    const pool = [remembered, similarPool, fallbackPool].find((candidates) =>
+      candidates.some((candidate) => candidate.id !== currentFilm.id),
+    ) ?? [];
+    const picked = pickSurprise(pool, currentFilm.id);
+    if (!picked) return;
+    rememberSurprisePool(pool.map((candidate) => candidate.id));
+    navigate(`/film/${picked.id}`);
+  }
 
   return (
     <div className="page page--film">
@@ -77,9 +104,20 @@ export function Film({ id }: { id: number }) {
           <span className="detail-hero__wash" />
         </div>
         <div className="detail-hero__content">
-          <Link to="/browse" className="back-link">
-            <ArrowLeftIcon size={16} /> Back to browse
-          </Link>
+          <div className="detail-topline">
+            <Link to="/browse" className="back-link">
+              <ArrowLeftIcon size={16} /> Back to browse
+            </Link>
+            <button
+              type="button"
+              className="btn btn--secondary btn--small surprise-again"
+              onClick={surpriseAgain}
+              disabled={!canSurprise}
+              title={canSurprise ? "Pick another film for me" : "Loading films…"}
+            >
+              <ShuffleIcon size={15} /> Surprise me again
+            </button>
+          </div>
           <div className="detail-hero__layout">
             <div className="detail-hero__poster">
               <Poster film={film} size="w500" eager />

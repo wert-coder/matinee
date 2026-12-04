@@ -12,6 +12,7 @@ import {
   XIcon,
 } from "../icons";
 import { likedFilms, toggleRating, toggleWatchlist, useTaste, watchlistFilms } from "../store";
+import { pickSurprise, rememberSurprisePool } from "../surprise";
 import type { Film, Pick, RecommendationRow } from "../types";
 import { FilmRow, type RowItem } from "../components/FilmRow";
 import { PageSkeleton } from "../components/Skeleton";
@@ -68,10 +69,12 @@ export function Discover() {
   const showStarter = loves === 0;
 
   function surprise() {
-    const pool = rows[0]?.items ?? [];
-    if (!pool.length) return;
-    const picked = pool[Math.floor(Math.random() * Math.min(pool.length, 12))];
-    if (picked) navigate(`/film/${picked.film.id}`);
+    const personalised = rows.flatMap((row) => row.items.map((item) => item.film));
+    const pool = personalised.length ? personalised : starterSet;
+    const picked = pickSurprise(pool);
+    if (!picked) return;
+    rememberSurprisePool(pool.map((film) => film.id));
+    navigate(`/film/${picked.id}`);
   }
 
   return (

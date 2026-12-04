@@ -2201,6 +2201,22 @@ input::placeholder {
   color: var(--accent-2);
 }
 
+.detail-topline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 27px;
+}
+
+.detail-topline .back-link {
+  margin-bottom: 0;
+}
+
+.surprise-again {
+  flex: none;
+}
+
 .detail-hero__layout {
   display: grid;
   grid-template-columns: 210px minmax(0, 1fr);
@@ -2713,8 +2729,14 @@ input::placeholder {
     padding: 17px;
   }
 
-  .back-link {
+  .detail-topline {
     margin-bottom: 18px;
+  }
+
+  .surprise-again {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 11.5px;
   }
 
   .detail-hero__layout {
