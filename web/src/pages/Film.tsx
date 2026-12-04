@@ -25,8 +25,13 @@ import { Skeleton } from "../components/Skeleton";
 export function Film({ id }: { id: number }) {
   const { byId } = useCatalogue();
   const { film, providers, loading, error } = useFilmData(id);
-  const { picks } = useSimilar(film);
-  const { data: explanation, loading: explaining } = useExplain(film);
+  const { picks, error: similarError, reload: retrySimilar } = useSimilar(film);
+  const {
+    data: explanation,
+    loading: explaining,
+    error: explainError,
+    reload: retryExplain,
+  } = useExplain(film);
   const taste = useTaste();
   const [trailerOpen, setTrailerOpen] = useState(false);
 
@@ -150,7 +155,9 @@ export function Film({ id }: { id: number }) {
                       ? "Noted — fewer like this."
                       : explanation
                         ? "The threads it shares with your taste"
-                        : "Build a little taste first"}
+                        : explainError
+                          ? "We couldn't read the threads"
+                          : "Build a little taste first"}
                 </h2>
               </div>
               {explanation && explanation.match > 0 && !rating ? (
@@ -159,8 +166,8 @@ export function Film({ id }: { id: number }) {
             </div>
             {rating === 1 ? (
               <p className="fit-card__body">
-                You loved this one, so Matinee will use its genres, mood, and people to find its
-                neighbours. The rest of your feed is already adjusting.
+                You loved this one, so Matinee will use its director, cast, and keywords to find
+                its neighbours. The rest of your feed is already adjusting.
               </p>
             ) : rating === -1 ? (
               <p className="fit-card__body">
@@ -179,6 +186,20 @@ export function Film({ id }: { id: number }) {
               <div className="reasons-loading">
                 <Skeleton className="skeleton--line" />
                 <Skeleton className="skeleton--line skeleton--short" />
+              </div>
+            ) : explainError ? (
+              <div className="fit-card__body">
+                <p>{explainError} Your ratings are safe.</p>
+                <button type="button" className="btn btn--secondary btn--small" onClick={retryExplain}>
+                  Try again
+                </button>
+              </div>
+            ) : explanation ? (
+              <div className="fit-card__body">
+                <p>
+                  No single strong thread connects this film to your taste yet. The catalogue may be
+                  thin here, or this film may simply sit outside your usual patterns.
+                </p>
               </div>
             ) : (
               <div className="fit-card__body">
@@ -292,6 +313,20 @@ export function Film({ id }: { id: number }) {
           </section>
         </aside>
       </div>
+
+      {similarError ? (
+        <div className="container">
+          <div className="inline-error" role="alert">
+            <div>
+              <strong>Couldn&apos;t load similar films.</strong>
+              <p>{similarError}</p>
+            </div>
+            <button type="button" className="btn btn--secondary btn--small" onClick={retrySimilar}>
+              Try again
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {similar.length ? (
         <div className="container">

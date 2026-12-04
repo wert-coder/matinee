@@ -1,21 +1,29 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { AuthModal } from "./components/AuthModal";
 import { SearchPalette } from "./components/SearchPalette";
+import { PageSkeleton } from "./components/Skeleton";
 import { ToastHost } from "./components/ToastHost";
 import { BookmarkIcon, CompassIcon, GridIcon, HeartIcon, SearchIcon, UserIcon } from "./icons";
-import { Link, usePath } from "./router";
+import { Link, useLocation } from "./router";
 import { hydrate, ratingCount, useTaste } from "./store";
-import { Browse } from "./pages/Browse";
-import { Discover } from "./pages/Discover";
-import { Film } from "./pages/Film";
-import { HowItWorks } from "./pages/HowItWorks";
-import { Taste } from "./pages/Taste";
-import { Watchlist } from "./pages/Watchlist";
+
+const Browse = lazy(() => import("./pages/Browse").then((module) => ({ default: module.Browse })));
+const Discover = lazy(() =>
+  import("./pages/Discover").then((module) => ({ default: module.Discover })),
+);
+const Film = lazy(() => import("./pages/Film").then((module) => ({ default: module.Film })));
+const HowItWorks = lazy(() =>
+  import("./pages/HowItWorks").then((module) => ({ default: module.HowItWorks })),
+);
+const Taste = lazy(() => import("./pages/Taste").then((module) => ({ default: module.Taste })));
+const Watchlist = lazy(() =>
+  import("./pages/Watchlist").then((module) => ({ default: module.Watchlist })),
+);
 
 const GITHUB_URL = "https://github.com/wert-coder/matinee";
 
 export function App() {
-  const path = usePath();
+  const { pathname: path } = useLocation();
   const taste = useTaste();
   const [searchOpen, setSearchOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -53,10 +61,6 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [searchOpen, accountOpen]);
-
-  useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [path]);
 
   useEffect(() => {
     if (path.startsWith("/film/")) return;
@@ -98,7 +102,14 @@ export function App() {
           </nav>
 
           <div className="topbar__actions">
-            <button type="button" className="search-trigger" onClick={() => setSearchOpen(true)} aria-label="Search films">
+            <button
+              type="button"
+              className="search-trigger"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Search films"
+              aria-haspopup="dialog"
+              aria-expanded={searchOpen}
+            >
               <SearchIcon size={18} />
               <span>Search</span>
               <kbd>⌘K</kbd>
@@ -108,13 +119,23 @@ export function App() {
               className="account-trigger"
               onClick={() => setAccountOpen(true)}
               aria-label={taste.user ? `Account for ${taste.user.email}` : "Guest account, save your taste"}
+              aria-haspopup="dialog"
+              aria-expanded={accountOpen}
             >
               <span className="account-trigger__avatar">
                 {taste.user ? taste.user.email.slice(0, 1).toUpperCase() : <UserIcon size={18} />}
               </span>
               <span className="account-trigger__copy">
                 <strong>{taste.user ? taste.user.email.split("@")[0] : "Guest"}</strong>
-                <span>{taste.user ? "Synced" : "Save your taste"}</span>
+                <span>
+                  {taste.user
+                    ? taste.syncError
+                      ? "Not synced"
+                      : taste.saving || taste.outbox.length
+                        ? "Saving…"
+                        : "Synced"
+                    : "Save your taste"}
+                </span>
               </span>
             </button>
           </div>
@@ -122,7 +143,7 @@ export function App() {
       </header>
 
       <main className="main" id="main">
-        {page}
+        <Suspense fallback={<PageSkeleton />}>{page}</Suspense>
       </main>
 
       <footer className="site-footer">
@@ -161,7 +182,7 @@ export function App() {
         <MobileLink to="/taste" label="Taste" active={path === "/taste"} icon={<HeartIcon size={20} />} badge={count} />
       </nav>
 
-      <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
+      {searchOpen ? <SearchPalette open onClose={() => setSearchOpen(false)} /> : null}
       <AuthModal open={accountOpen} onClose={() => setAccountOpen(false)} />
       <ToastHost />
     </div>

@@ -43,6 +43,11 @@ export interface Catalogue {
   films: Film[];
 }
 
+export interface CatalogueMeta {
+  generatedAt: string;
+  count: number;
+}
+
 export interface Because {
   id: number;
   title: string;

@@ -12,7 +12,7 @@ import { Link } from "../router";
 import {
   REGIONS,
   clearRatings,
-  exportData,
+  downloadExport,
   likedFilms,
   passedFilms,
   setRegion,
@@ -69,16 +69,6 @@ export function Taste() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature]);
-
-  function download() {
-    const blob = new Blob([JSON.stringify(exportData(), null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "matinee-taste.json";
-    anchor.click();
-    URL.revokeObjectURL(url);
-  }
 
   async function reset() {
     if (!window.confirm("Reset your taste profile? Your watchlist will stay put.")) return;
@@ -250,7 +240,13 @@ export function Taste() {
                         <span className="account-card__avatar">{taste.user.email.slice(0, 1).toUpperCase()}</span>
                         <div>
                           <strong>{taste.user.email}</strong>
-                          <span>Synced across devices</span>
+                          <span title={taste.syncError ?? undefined}>
+                            {taste.syncError
+                              ? "Waiting to sync"
+                              : taste.saving || taste.outbox.length
+                                ? "Saving…"
+                                : "Synced across devices"}
+                          </span>
                         </div>
                       </div>
                       <div className="account-card__actions">
@@ -294,7 +290,7 @@ export function Taste() {
                     </select>
                   </label>
                   <div className="setting-actions">
-                    <button type="button" className="btn btn--secondary btn--small" onClick={download}>
+                    <button type="button" className="btn btn--secondary btn--small" onClick={downloadExport}>
                       <DownloadIcon size={15} /> Export taste
                     </button>
                     <button type="button" className="btn btn--ghost btn--small" onClick={() => void reset()}>
@@ -306,9 +302,10 @@ export function Taste() {
                 <section className="aside-card aside-card--note">
                   <p className="eyebrow">A note on the model</p>
                   <p>
-                    Matinee compares the films you love with every film in the catalogue using
-                    genres, keywords, cast, director, and era. Your ratings are the only thing that
-                    shapes the result. No tracking, no demographic guesses.
+                    Matinee compares every film in the catalogue with the films you love, but only
+                    surfaces a pick that shares a real anchor: a director, a lead or top-billed
+                    actor, or specific keywords. Genres, era, and language add context; they never
+                    qualify on their own. Your ratings are the only thing that shapes the result.
                   </p>
                   <Link to="/how-it-works" className="text-link">
                     How it works

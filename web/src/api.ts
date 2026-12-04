@@ -1,6 +1,7 @@
 import type {
   AuthResponse,
   Catalogue,
+  CatalogueMeta,
   ExplainResponse,
   Film,
   FilmResponse,
@@ -52,6 +53,10 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
 export const api = {
   catalogue(signal?: AbortSignal): Promise<Catalogue> {
     return request<Catalogue>("/data/catalogue.json", { signal });
+  },
+
+  catalogueMeta(signal?: AbortSignal): Promise<CatalogueMeta> {
+    return request<CatalogueMeta>("/data/catalogue.meta.json", { signal });
   },
 
   search(query: string, signal?: AbortSignal): Promise<SearchResponse> {
@@ -107,6 +112,13 @@ export const api = {
 
   logout(): Promise<{ ok: true }> {
     return request<{ ok: true }>("/api/auth/logout", { method: "POST" });
+  },
+
+  deleteAccount(password: string): Promise<{ ok: true }> {
+    return request<{ ok: true }>("/api/account", {
+      method: "DELETE",
+      body: JSON.stringify({ password }),
+    });
   },
 
   putRating(film: Film, value: 1 | -1): Promise<{ ok: true }> {

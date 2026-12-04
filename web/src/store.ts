@@ -6,32 +6,57 @@ import { toast } from "./toast";
 const STORAGE_KEY = "matinee.v2";
 const REGIONS = ["US", "GB", "CA", "AU", "IN", "DE", "FR", "JP"];
 
+type SyncOperation =
+  | {
+      id: string;
+      key: string;
+      kind: "rating";
+      filmId: number;
+      film: Film;
+      value: RatingValue | null;
+    }
+  | {
+      id: string;
+      key: string;
+      kind: "watchlist";
+      filmId: number;
+      film: Film | null;
+      saved: boolean;
+    }
+  | { id: string; key: string; kind: "clear-ratings" };
+
 export interface TasteSnapshot {
   ready: boolean;
   user: User | null;
+  ownerId: string | null;
   ratings: Record<number, RatingValue>;
   films: Record<number, Film>;
   watchlist: number[];
   region: string;
+  outbox: SyncOperation[];
   saving: boolean;
   syncError: string | null;
 }
 
 interface Persisted {
+  ownerId: string | null;
   ratings: Record<number, RatingValue>;
   watchlist: number[];
   films: Record<number, Film>;
   region: string;
+  outbox: SyncOperation[];
 }
 
 function emptyState(): TasteSnapshot {
   return {
     ready: false,
     user: null,
+    ownerId: null,
     ratings: {},
     films: {},
     watchlist: [],
     region: "US",
+    outbox: [],
     saving: false,
     syncError: null,
   };
@@ -72,6 +97,50 @@ function sanitizeFilm(film: Film): Film {
   };
 }
 
+function readOutbox(value: unknown): SyncOperation[] {
+  if (!Array.isArray(value)) return [];
+  const operations: SyncOperation[] = [];
+  for (const entry of value.slice(0, 1000)) {
+    if (!entry || typeof entry !== "object") continue;
+    const operation = entry as Partial<SyncOperation> & Record<string, unknown>;
+    if (typeof operation.id !== "string" || typeof operation.key !== "string") continue;
+    if (operation.kind === "clear-ratings") {
+      operations.push({ id: operation.id, key: operation.key, kind: "clear-ratings" });
+      continue;
+    }
+    if (operation.kind === "rating") {
+      const film = isFilm(operation.film) ? sanitizeFilm(operation.film) : null;
+      const value = operation.value;
+      if (!film || film.id !== operation.filmId || (value !== 1 && value !== -1 && value !== null)) {
+        continue;
+      }
+      operations.push({
+        id: operation.id,
+        key: operation.key,
+        kind: "rating",
+        filmId: film.id,
+        film,
+        value,
+      });
+      continue;
+    }
+    if (operation.kind === "watchlist") {
+      const film = isFilm(operation.film) ? sanitizeFilm(operation.film) : null;
+      if (!Number.isInteger(operation.filmId) || typeof operation.saved !== "boolean") continue;
+      if (operation.saved && (!film || film.id !== operation.filmId)) continue;
+      operations.push({
+        id: operation.id,
+        key: operation.key,
+        kind: "watchlist",
+        filmId: operation.filmId as number,
+        film,
+        saved: operation.saved,
+      });
+    }
+  }
+  return operations;
+}
+
 function readState(): TasteSnapshot {
   if (typeof window === "undefined") return emptyState();
   try {
@@ -104,10 +173,12 @@ function readState(): TasteSnapshot {
 
     return {
       ...emptyState(),
+      ownerId: typeof parsed.ownerId === "string" ? parsed.ownerId : null,
       ratings,
       watchlist,
       films,
       region: typeof parsed.region === "string" && REGIONS.includes(parsed.region) ? parsed.region : "US",
+      outbox: readOutbox(parsed.outbox),
     };
   } catch {
     return emptyState();
@@ -117,10 +188,12 @@ function readState(): TasteSnapshot {
 function persist(state: TasteSnapshot) {
   try {
     const payload: Persisted = {
+      ownerId: state.ownerId,
       ratings: state.ratings,
       watchlist: state.watchlist,
       films: state.films,
       region: state.region,
+      outbox: state.outbox,
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch {
@@ -151,7 +224,25 @@ function getSnapshot() {
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key !== STORAGE_KEY) return;
-    state = readState();
+    const incoming = readState();
+    if (incoming.ownerId && incoming.ownerId === state.ownerId) {
+      // Keep this tab's live account context while taking the other tab's taste changes.
+      state = {
+        ...incoming,
+        ready: state.ready,
+        user: state.user,
+        saving: state.saving,
+        syncError: state.syncError,
+      };
+    } else if (!incoming.ownerId) {
+      state = { ...incoming, ready: true };
+    } else {
+      // Another account signed in in another tab. Reload from the server rather than
+      // letting the previous account's cached taste stand in for the new one.
+      hydration = null;
+      void hydrate();
+      return;
+    }
     snapshot = state;
     for (const listener of listeners) listener();
   });
@@ -192,6 +283,9 @@ export function ratingCount(current: TasteSnapshot = state): number {
 }
 
 function guestPayload(current: TasteSnapshot = state): GuestPayload {
+  // Only genuinely guest-owned data may be merged into an account. This prevents a
+  // cached account from being imported into a different account on a shared browser.
+  if (current.ownerId) return { ratings: [], watchlist: [] };
   return {
     ratings: ratedFilms(current).map((film) => ({
       film,
@@ -199,6 +293,131 @@ function guestPayload(current: TasteSnapshot = state): GuestPayload {
     })),
     watchlist: watchlistFilms(current),
   };
+}
+
+function newOperationId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function queueOperation(outbox: SyncOperation[], operation: SyncOperation): SyncOperation[] {
+  // Coalesce unsent changes for the same film, but never replace the operation that is
+  // currently in flight. Sequential sends are what preserve the user's final intent.
+  const kept = outbox.filter((entry) => entry.key !== operation.key || entry.id === activeId);
+  return [...kept, operation];
+}
+
+function applyOperation(snapshot: TasteSnapshot, operation: SyncOperation): TasteSnapshot {
+  if (operation.kind === "clear-ratings") {
+    return { ...snapshot, ratings: {} };
+  }
+  if (operation.kind === "rating") {
+    const ratings = { ...snapshot.ratings };
+    if (operation.value === null) delete ratings[operation.filmId];
+    else ratings[operation.filmId] = operation.value;
+    return { ...snapshot, ratings, films: { ...snapshot.films, [operation.filmId]: operation.film } };
+  }
+  const films = operation.film
+    ? { ...snapshot.films, [operation.filmId]: operation.film }
+    : snapshot.films;
+  const watchlist = operation.saved
+    ? snapshot.watchlist.includes(operation.filmId)
+      ? snapshot.watchlist
+      : [operation.filmId, ...snapshot.watchlist]
+    : snapshot.watchlist.filter((id) => id !== operation.filmId);
+  return { ...snapshot, films, watchlist };
+}
+
+async function sendOperation(operation: SyncOperation): Promise<void> {
+  if (operation.kind === "clear-ratings") {
+    await api.clearRatings();
+    return;
+  }
+  if (operation.kind === "rating") {
+    if (operation.value === null) await api.deleteRating(operation.filmId);
+    else await api.putRating(operation.film, operation.value);
+    return;
+  }
+  if (operation.saved) {
+    if (operation.film) await api.putWatchlist(operation.film);
+  } else {
+    await api.deleteWatchlist(operation.filmId);
+  }
+}
+
+function syncFailureMessage(reason: unknown): string {
+  if (reason instanceof ApiError && reason.status === 401) {
+    return "Sign in again to sync your changes.";
+  }
+  return "Couldn't sync your account. Retrying…";
+}
+
+let flushing = false;
+let activeId: string | null = null;
+let retryDelay = 1000;
+let retryTimer: number | null = null;
+let failureNotified = false;
+
+function scheduleRetry() {
+  if (typeof window === "undefined" || retryTimer !== null) return;
+  const delay = retryDelay;
+  retryDelay = Math.min(retryDelay * 2, 30_000);
+  retryTimer = window.setTimeout(() => {
+    retryTimer = null;
+    void flushOutbox();
+  }, delay);
+}
+
+export async function flushOutbox(): Promise<void> {
+  if (flushing || !state.user || !state.outbox.length) return;
+  flushing = true;
+  commit({ ...state, saving: true, syncError: null }, false);
+  try {
+    while (state.user && state.outbox.length) {
+      const operation = state.outbox[0];
+      activeId = operation.id;
+      await sendOperation(operation);
+      const remaining = state.outbox.filter((entry) => entry.id !== operation.id);
+      commit(
+        {
+          ...state,
+          outbox: remaining,
+          saving: remaining.length > 0,
+          syncError: null,
+        },
+        true,
+      );
+      retryDelay = 1000;
+      failureNotified = false;
+    }
+  } catch (reason) {
+    activeId = null;
+    if (state.user) {
+      const message = syncFailureMessage(reason);
+      commit({ ...state, saving: false, syncError: message }, true);
+      if (!failureNotified) {
+        toast("Saved on this device — account sync is offline.", { tone: "error" });
+        failureNotified = true;
+      }
+      // A missing session cannot be fixed by retrying. Keep the change queued until
+      // the next sign-in or explicit action, and tell the truth in the UI.
+      if (!(reason instanceof ApiError && reason.status === 401)) scheduleRetry();
+    }
+    flushing = false;
+    return;
+  }
+  activeId = null;
+  flushing = false;
+  if (state.user) commit({ ...state, saving: false, syncError: null }, false);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("online", () => {
+    retryDelay = 1000;
+    void flushOutbox();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void flushOutbox();
+  });
 }
 
 function fromServer(server: ServerState): TasteSnapshot {
@@ -221,6 +440,7 @@ function fromServer(server: ServerState): TasteSnapshot {
     ...emptyState(),
     ready: true,
     user: server.user,
+    ownerId: server.user?.id ?? null,
     ratings,
     films,
     watchlist,
@@ -235,8 +455,26 @@ export function hydrate(): Promise<void> {
   hydration = (async () => {
     try {
       const server = await api.me();
-      if (server.user) commit(fromServer(server), true);
-      else commit({ ...state, ready: true }, false);
+      if (server.user) {
+        const pending = server.user.id === state.ownerId ? state.outbox : [];
+        let merged = fromServer(server);
+        for (const operation of pending) merged = applyOperation(merged, operation);
+        commit(
+          {
+            ...merged,
+            outbox: pending,
+            saving: pending.length > 0,
+            syncError: null,
+          },
+          true,
+        );
+        if (pending.length) void flushOutbox();
+      } else if (state.ownerId) {
+        // The session ended, so cached account taste must not silently become guest taste.
+        commit({ ...emptyState(), ready: true, region: state.region }, true);
+      } else {
+        commit({ ...state, ready: true }, false);
+      }
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 401) {
         // A network failure should not block guest use.
@@ -247,19 +485,6 @@ export function hydrate(): Promise<void> {
     }
   })();
   return hydration;
-}
-
-async function syncRating(film: Film, value: RatingValue | null) {
-  if (!state.user) return;
-  commit({ ...state, saving: true, syncError: null }, false);
-  try {
-    if (value === null) await api.deleteRating(film.id);
-    else await api.putRating(film, value);
-    commit({ ...state, saving: false }, false);
-  } catch {
-    commit({ ...state, saving: false, syncError: "Couldn't reach your account. Changes are safe on this device." }, false);
-    toast("Saved on this device — account sync is offline.", { tone: "error" });
-  }
 }
 
 export function toggleRating(film: Film, value: RatingValue) {
@@ -276,8 +501,20 @@ export function toggleRating(film: Film, value: RatingValue) {
     ratings[film.id] = value;
   }
 
-  commit({ ...state, ratings, films });
-  void syncRating(clean, next);
+  let outbox = state.outbox;
+  if (state.user) {
+    const operation: SyncOperation = {
+      id: newOperationId(),
+      key: `rating:${film.id}`,
+      kind: "rating",
+      filmId: film.id,
+      film: clean,
+      value: next,
+    };
+    outbox = queueOperation(outbox, operation);
+  }
+  commit({ ...state, ratings, films, outbox, syncError: state.user ? null : state.syncError });
+  if (state.user) void flushOutbox();
 
   if (next === null) {
     toast(`Removed ${clean.title} from your taste.`);
@@ -295,13 +532,21 @@ export function toggleWatchlist(film: Film) {
     ? state.watchlist.filter((id) => id !== film.id)
     : [film.id, ...state.watchlist];
   const films = { ...state.films, [film.id]: clean };
-  commit({ ...state, watchlist, films });
 
+  let outbox = state.outbox;
   if (state.user) {
-    void (exists ? api.deleteWatchlist(film.id) : api.putWatchlist(clean)).catch(() => {
-      toast("Saved on this device — account sync is offline.", { tone: "error" });
-    });
+    const operation: SyncOperation = {
+      id: newOperationId(),
+      key: `watchlist:${film.id}`,
+      kind: "watchlist",
+      filmId: film.id,
+      film: exists ? null : clean,
+      saved: !exists,
+    };
+    outbox = queueOperation(outbox, operation);
   }
+  commit({ ...state, watchlist, films, outbox, syncError: state.user ? null : state.syncError });
+  if (state.user) void flushOutbox();
 
   toast(exists ? `Removed ${clean.title} from your watchlist.` : `Saved ${clean.title} to your watchlist.`);
 }
@@ -312,16 +557,22 @@ export function setRegion(region: string) {
 }
 
 export async function clearRatings() {
-  const previous = state.ratings;
-  commit({ ...state, ratings: {}, syncError: null });
+  let outbox = state.outbox;
   if (state.user) {
-    try {
-      await api.clearRatings();
-      toast("Your taste profile is reset.");
-    } catch {
-      commit({ ...state, ratings: previous, syncError: "Couldn't reset your account taste." }, false);
-      toast("Couldn't reset your taste. Try again.", { tone: "error" });
-    }
+    // A pending reset supersedes any queued rating writes; an in-flight write may finish
+    // first, but the reset queued behind it still leaves the account empty.
+    outbox = outbox.filter((entry) => entry.kind !== "rating" || entry.id === activeId);
+    const operation: SyncOperation = {
+      id: newOperationId(),
+      key: "clear-ratings",
+      kind: "clear-ratings",
+    };
+    outbox = queueOperation(outbox, operation);
+  }
+  commit({ ...state, ratings: {}, outbox, syncError: null });
+  if (state.user) {
+    void flushOutbox();
+    toast("Your taste is cleared. Syncing your account.");
   } else {
     toast("Your taste profile is reset.");
   }
@@ -332,10 +583,21 @@ export function exportData() {
     format: "matinee",
     version: 2,
     exportedAt: new Date().toISOString(),
+    account: state.user ? { email: state.user.email } : null,
     region: state.region,
     ratings: ratedFilms().map((film) => ({ value: state.ratings[film.id], film })),
     watchlist: watchlistFilms(),
   };
+}
+
+export function downloadExport() {
+  const blob = new Blob([JSON.stringify(exportData(), null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = "matinee-taste.json";
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export async function signIn(email: string, password: string) {
@@ -356,8 +618,15 @@ export async function signOut() {
   } catch {
     // Clearing the local session is still the right outcome.
   }
-  commit({ ...state, user: null });
-  toast("Signed out. You're browsing as a guest.");
+  // Account taste must not remain on a shared device or be imported into the next account.
+  commit({ ...emptyState(), ready: true, region: state.region });
+  toast("Signed out. This browser is back to a clean guest profile.");
+}
+
+export async function deleteAccount(password: string) {
+  await api.deleteAccount(password);
+  commit({ ...emptyState(), ready: true, region: state.region });
+  toast("Your account and all of its data have been deleted.");
 }
 
 export { REGIONS };

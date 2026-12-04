@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../api";
 import { useCatalogue } from "../catalogue";
+import { useDialogFocus } from "../dialog";
 import { genreLine, year } from "../format";
 import { SearchIcon, XIcon, ChevronRightIcon } from "../icons";
 import { navigate } from "../router";
@@ -21,6 +23,9 @@ export function SearchPalette({ open, onClose }: Props) {
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogFocus(open, dialogRef, inputRef, onClose);
 
   const suggestions = useMemo(() => {
     return [...(catalogue?.films ?? [])]
@@ -35,19 +40,7 @@ export function SearchPalette({ open, onClose }: Props) {
     setResults([]);
     setError(null);
     setActive(0);
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 80);
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", onKey);
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = previous;
-    };
-  }, [open, onClose]);
+  }, [open]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -87,7 +80,7 @@ export function SearchPalette({ open, onClose }: Props) {
   useEffect(() => {
     if (!listRef.current) return;
     const node = listRef.current.querySelector<HTMLElement>(`[data-index="${active}"]`);
-    node?.scrollIntoView({ block: "nearest" });
+    node?.scrollIntoView({ block: "nearest", behavior: "auto" });
   }, [active]);
 
   if (!open) return null;
@@ -95,7 +88,7 @@ export function SearchPalette({ open, onClose }: Props) {
   const visible = query.trim().length >= 2 ? results : suggestions.map(toSuggestion);
   const showSuggestions = query.trim().length < 2;
 
-  function choose(result: SearchResult | { id: number; title: string; year: number | null; posterPath: string | null; overview: string; voteAverage: number; voteCount: number; genres: string[]; inCatalogue: boolean }) {
+  function choose(result: SearchResult) {
     onClose();
     navigate(`/film/${result.id}`);
   }
@@ -116,13 +109,25 @@ export function SearchPalette({ open, onClose }: Props) {
     }
   }
 
-  return (
+  return createPortal(
     <div className="palette-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="palette" role="dialog" aria-modal="true" aria-label="Search films">
+      <div
+        ref={dialogRef}
+        className="palette"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Search films"
+        tabIndex={-1}
+      >
         <div className="palette__search">
           <SearchIcon size={20} />
           <input
             ref={inputRef}
+            role="combobox"
+            aria-expanded={visible.length > 0}
+            aria-autocomplete="list"
+            aria-controls="search-results"
+            aria-activedescendant={visible[active] ? `search-result-${active}` : undefined}
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -131,19 +136,23 @@ export function SearchPalette({ open, onClose }: Props) {
             onKeyDown={onKeyDown}
             placeholder="Search for a film…"
             aria-label="Search for a film"
-            aria-controls="search-results"
-            aria-activedescendant={visible[active] ? `search-result-${active}` : undefined}
             autoComplete="off"
             spellCheck={false}
           />
           {loading ? <span className="spinner" aria-label="Searching" /> : null}
           {query ? (
-            <button type="button" className="icon-button icon-button--quiet" onClick={() => setQuery("")} aria-label="Clear search">
-              <XIcon size={18} />
+            <button type="button" className="palette__clear" onClick={() => setQuery("")}>
+              Clear
             </button>
-          ) : (
-            <kbd className="kbd">Esc</kbd>
-          )}
+          ) : null}
+          <button
+            type="button"
+            className="icon-button icon-button--quiet"
+            onClick={onClose}
+            aria-label="Close search"
+          >
+            <XIcon size={18} />
+          </button>
         </div>
 
         <div className="palette__label">
@@ -165,6 +174,7 @@ export function SearchPalette({ open, onClose }: Props) {
                 key={result.id}
                 role="option"
                 aria-selected={index === active}
+                tabIndex={-1}
                 className={`palette__result ${index === active ? "is-active" : ""}`}
                 onMouseEnter={() => setActive(index)}
                 onClick={() => choose(result)}
@@ -200,7 +210,8 @@ export function SearchPalette({ open, onClose }: Props) {
           <span className="palette__source">Search powered by TMDB</span>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

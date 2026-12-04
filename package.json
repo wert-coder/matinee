@@ -10,6 +10,8 @@
     "dev:api": "wrangler dev -c worker/wrangler.jsonc --port 8787",
     "build": "npm run check && vite build",
     "check": "tsc -p tsconfig.json --noEmit && tsc -p worker/tsconfig.json --noEmit",
+    "test": "node --test tests/recommender.test.mjs tests/api.test.mjs",
+    "test:ui": "node --test tests/ui.test.mjs",
     "preview": "vite preview",
     "deploy": "npm run build && wrangler deploy -c worker/wrangler.jsonc",
     "db:local": "wrangler d1 execute matinee-db --local --file=worker/schema.sql -c worker/wrangler.jsonc",

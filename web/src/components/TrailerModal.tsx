@@ -1,4 +1,6 @@
-import { useEffect } from "react";
+import { useRef } from "react";
+import { createPortal } from "react-dom";
+import { useDialogFocus } from "../dialog";
 import { XIcon } from "../icons";
 
 interface Props {
@@ -9,25 +11,23 @@ interface Props {
 }
 
 export function TrailerModal({ open, title, trailerKey, onClose }: Props) {
-  useEffect(() => {
-    if (!open) return;
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", onKey);
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = previous;
-    };
-  }, [open, onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const visible = open && Boolean(trailerKey);
 
-  if (!open || !trailerKey) return null;
+  useDialogFocus(visible, dialogRef, null, onClose);
 
-  return (
+  if (!visible) return null;
+
+  return createPortal(
     <div className="modal-backdrop modal-backdrop--dark" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="modal trailer-modal" role="dialog" aria-modal="true" aria-label={`${title} trailer`}>
+      <div
+        ref={dialogRef}
+        className="modal trailer-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${title} trailer`}
+        tabIndex={-1}
+      >
         <div className="trailer-modal__head">
           <p>
             <span className="eyebrow">Trailer</span>
@@ -46,6 +46,7 @@ export function TrailerModal({ open, title, trailerKey, onClose }: Props) {
           />
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

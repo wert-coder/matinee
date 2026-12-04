@@ -2,7 +2,7 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { catalogueDecades, catalogueGenres, streamingProviders, useCatalogue } from "../catalogue";
 import { compact, plural, regionName } from "../format";
 import { SearchIcon, ShuffleIcon, SlidersIcon } from "../icons";
-import { navigate } from "../router";
+import { navigate, useLocation } from "../router";
 import { useTaste } from "../store";
 import { FilmCard } from "../components/FilmCard";
 import { RowSkeleton } from "../components/Skeleton";
@@ -12,17 +12,33 @@ type Sort = "popular" | "new" | "rating" | "az";
 
 const PAGE = 60;
 
+function readSort(value: string | null): Sort {
+  return value === "new" || value === "rating" || value === "az" ? value : "popular";
+}
+
 export function Browse() {
   const { catalogue, error } = useCatalogue();
   const taste = useTaste();
-  const params = new URLSearchParams(window.location.search);
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
   const [query, setQuery] = useState(params.get("q") ?? "");
   const deferredQuery = useDeferredValue(query);
   const [genre, setGenre] = useState(params.get("genre") ?? "");
   const [decade, setDecade] = useState(params.get("decade") ?? "");
   const [provider, setProvider] = useState(params.get("provider") ?? "");
-  const [sort, setSort] = useState<Sort>((params.get("sort") as Sort) || "popular");
+  const [sort, setSort] = useState<Sort>(readSort(params.get("sort")));
   const [visible, setVisible] = useState(PAGE);
+
+  // Back/forward can change only the query string. Mirror that into the controls.
+  useEffect(() => {
+    const next = new URLSearchParams(search);
+    setQuery(next.get("q") ?? "");
+    setGenre(next.get("genre") ?? "");
+    setDecade(next.get("decade") ?? "");
+    setProvider(next.get("provider") ?? "");
+    setSort(readSort(next.get("sort")));
+    setVisible(PAGE);
+  }, [search]);
 
   const genres = useMemo(() => (catalogue ? catalogueGenres(catalogue) : []), [catalogue]);
   const decades = useMemo(() => (catalogue ? catalogueDecades(catalogue) : []), [catalogue]);
@@ -84,7 +100,8 @@ export function Browse() {
     if (provider) next.set("provider", provider);
     if (sort !== "popular") next.set("sort", sort);
     const suffix = next.toString() ? `?${next.toString()}` : "";
-    window.history.replaceState({}, "", `/browse${suffix}`);
+    // Preserve the router's scroll bookkeeping for this history entry.
+    window.history.replaceState({ ...(window.history.state ?? {}) }, "", `/browse${suffix}`);
   }, [query, genre, decade, provider, sort]);
 
   function reset() {

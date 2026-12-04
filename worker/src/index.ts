@@ -49,6 +49,31 @@ const COOKIE_NAME = "matinee_session";
 const SESSION_SECONDS = 60 * 60 * 24 * 60;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const REGION_SET = new Set(["US", "GB", "CA", "AU", "IN", "DE", "FR", "JP"]);
+// Workers' production Web Crypto rejects PBKDF2 above 100,000 iterations.
+// Local workerd does not enforce that ceiling, so this must stay at or below it.
+const PASSWORD_ITERATIONS = 100_000;
+const LEGACY_PASSWORD_ITERATIONS = 60_000;
+const PASSWORD_PREFIX = "pbkdf2-sha256";
+const DUMMY_SALT = "matinee-dummy-auth-salt";
+
+interface AuthAttemptRow {
+  count: number;
+  reset_at: string;
+}
+
+interface PasswordRow {
+  password_hash: string;
+  password_salt: string;
+}
+
+class HttpError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
 
 const TMDB_GENRES: Record<number, string> = {
   28: "Action",
@@ -87,8 +112,9 @@ export default {
 
     try {
       return await handleApi(request, env, url);
-    } catch (error) {
-      console.error("matinee api failure", error);
+    } catch (reason) {
+      if (reason instanceof HttpError) return error(reason.message, reason.status);
+      console.error("matinee api failure", reason);
       return json(
         { error: "Something went wrong on our side. Try that again in a moment." },
         { status: 503 },
@@ -151,6 +177,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (path === "/api/auth/logout" && method === "POST") {
     return handleLogout(request, env, url);
+  }
+
+  if (path === "/api/account" && method === "DELETE") {
+    return handleDeleteAccount(request, env, url);
   }
 
   if (path === "/api/ratings" && method === "DELETE") {
@@ -391,6 +421,10 @@ async function handleTaste(request: Request, env: Env, url: URL): Promise<Respon
 /* ------------------------------------------------------------------ */
 
 async function handleSignup(request: Request, env: Env, url: URL): Promise<Response> {
+  const db = requireDb(env);
+  const limited = await enforceAuthRateLimit(request, db, "signup", 20, 60 * 60);
+  if (limited) return limited;
+
   const body = await readJson(request);
   const email = cleanEmail(body.email);
   const password = typeof body.password === "string" ? body.password : "";
@@ -398,17 +432,10 @@ async function handleSignup(request: Request, env: Env, url: URL): Promise<Respo
   if (password.length < 8 || password.length > 128) {
     return error("Use a password between 8 and 128 characters.", 400);
   }
-  const db = requireDb(env);
-
-  const existing = await db
-    .prepare("SELECT id FROM users WHERE email = ?")
-    .bind(email)
-    .first<{ id: string }>();
-  if (existing) return error("An account with that email already exists.", 409);
 
   const id = crypto.randomUUID();
   const salt = randomToken(16);
-  const passwordHash = await hashPassword(password, salt);
+  const passwordHash = await makePasswordHash(password, salt);
   const now = new Date().toISOString();
 
   try {
@@ -419,8 +446,13 @@ async function handleSignup(request: Request, env: Env, url: URL): Promise<Respo
       .bind(id, email, passwordHash, salt, now)
       .run();
   } catch (reason) {
+    const message = reason instanceof Error ? reason.message : String(reason);
+    if (/unique/i.test(message)) {
+      // Do not confirm whether an address is registered.
+      return error("We couldn't create an account with those details.", 400);
+    }
     console.error("signup insert failed", reason);
-    return error("An account with that email already exists.", 409);
+    return error("Couldn't create your account. Try again in a moment.", 503);
   }
 
   await importGuest(db, id, body);
@@ -432,21 +464,38 @@ async function handleSignup(request: Request, env: Env, url: URL): Promise<Respo
 }
 
 async function handleLogin(request: Request, env: Env, url: URL): Promise<Response> {
+  const db = requireDb(env);
+  const limited = await enforceAuthRateLimit(request, db, "login", 30, 15 * 60);
+  if (limited) return limited;
+
   const body = await readJson(request);
   const email = cleanEmail(body.email);
   const password = typeof body.password === "string" ? body.password : "";
   if (!email || !password) return error("Email or password is incorrect.", 401);
-  const db = requireDb(env);
 
   const user = await db
     .prepare("SELECT id, email, password_hash, password_salt FROM users WHERE email = ?")
     .bind(email)
     .first<{ id: string; email: string; password_hash: string; password_salt: string }>();
-  if (!user) return error("Email or password is incorrect.", 401);
-
-  const candidate = await hashPassword(password, user.password_salt);
-  if (!constantTimeEqual(candidate, user.password_hash)) {
+  if (!user) {
+    // Spend the same work as a real check so a missing address is not obvious from timing.
+    await hashPassword(password, DUMMY_SALT, PASSWORD_ITERATIONS);
     return error("Email or password is incorrect.", 401);
+  }
+
+  const parsed = parsePasswordHash(user.password_hash);
+  const candidate = await hashPassword(password, user.password_salt, parsed.iterations);
+  if (!constantTimeEqual(candidate, parsed.hash)) {
+    return error("Email or password is incorrect.", 401);
+  }
+
+  if (parsed.iterations < PASSWORD_ITERATIONS) {
+    // Upgrade old hashes after a successful sign-in without locking anyone out.
+    const upgraded = await makePasswordHash(password, user.password_salt);
+    await db
+      .prepare("UPDATE users SET password_hash = ? WHERE id = ?")
+      .bind(upgraded, user.id)
+      .run();
   }
 
   await importGuest(db, user.id, body);
@@ -482,6 +531,43 @@ async function handleLogout(request: Request, env: Env, url: URL): Promise<Respo
     const hash = await sha256Hex(token);
     await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(hash).run();
   }
+  return json(
+    { ok: true },
+    { headers: { "set-cookie": clearedSessionCookie(url) } },
+  );
+}
+
+async function handleDeleteAccount(request: Request, env: Env, url: URL): Promise<Response> {
+  const db = requireDb(env);
+  const session = await requireSession(request, db);
+  if (!session) return error("Sign in to manage your account.", 401);
+
+  const limited = await enforceAuthRateLimit(request, db, "account-delete", 10, 60 * 60);
+  if (limited) return limited;
+
+  const body = await readJson(request);
+  const password = typeof body.password === "string" ? body.password : "";
+  if (!password) return error("Enter your password to delete your account.", 400);
+
+  const user = await db
+    .prepare("SELECT password_hash, password_salt FROM users WHERE id = ?")
+    .bind(session.id)
+    .first<PasswordRow>();
+  if (!user) return error("Sign in to manage your account.", 401);
+
+  const parsed = parsePasswordHash(user.password_hash);
+  const candidate = await hashPassword(password, user.password_salt, parsed.iterations);
+  if (!constantTimeEqual(candidate, parsed.hash)) {
+    return error("Email or password is incorrect.", 401);
+  }
+
+  await db.batch([
+    db.prepare("DELETE FROM ratings WHERE user_id = ?").bind(session.id),
+    db.prepare("DELETE FROM watchlist WHERE user_id = ?").bind(session.id),
+    db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(session.id),
+    db.prepare("DELETE FROM users WHERE id = ?").bind(session.id),
+  ]);
+
   return json(
     { ok: true },
     { headers: { "set-cookie": clearedSessionCookie(url) } },
@@ -705,7 +791,11 @@ function cleanEmail(value: unknown): string | null {
   return email;
 }
 
-async function hashPassword(password: string, salt: string): Promise<string> {
+async function hashPassword(
+  password: string,
+  salt: string,
+  iterations = PASSWORD_ITERATIONS,
+): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(password),
@@ -717,13 +807,80 @@ async function hashPassword(password: string, salt: string): Promise<string> {
     {
       name: "PBKDF2",
       salt: new TextEncoder().encode(salt),
-      iterations: 60_000,
+      iterations,
       hash: "SHA-256",
     },
     key,
     256,
   );
   return bytesToHex(new Uint8Array(bits));
+}
+
+function parsePasswordHash(stored: string): { hash: string; iterations: number } {
+  const match = /^pbkdf2-sha256\$(\d+)\$([0-9a-f]{64})$/.exec(stored);
+  if (match) {
+    return { hash: match[2], iterations: Number(match[1]) };
+  }
+  // Accounts created before versioned hashes used 60,000 iterations and stored raw hex.
+  return { hash: stored, iterations: LEGACY_PASSWORD_ITERATIONS };
+}
+
+async function makePasswordHash(password: string, salt: string): Promise<string> {
+  const hash = await hashPassword(password, salt, PASSWORD_ITERATIONS);
+  return `${PASSWORD_PREFIX}$${PASSWORD_ITERATIONS}$${hash}`;
+}
+
+async function enforceAuthRateLimit(
+  request: Request,
+  db: D1Database,
+  scope: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<Response | null> {
+  const key = `${scope}:${clientAddress(request)}`;
+  const now = Date.now();
+  const row = await db
+    .prepare("SELECT count, reset_at FROM auth_attempts WHERE key = ?")
+    .bind(key)
+    .first<AuthAttemptRow>();
+  const resetAt = row ? Date.parse(row.reset_at) : 0;
+
+  if (row && resetAt > now) {
+    if (row.count >= limit) {
+      const retryAfter = Math.max(1, Math.ceil((resetAt - now) / 1000));
+      return json(
+        { error: "Too many attempts. Try again later." },
+        { status: 429, headers: { "retry-after": String(retryAfter) } },
+      );
+    }
+    await db
+      .prepare("UPDATE auth_attempts SET count = count + 1 WHERE key = ?")
+      .bind(key)
+      .run();
+    return null;
+  }
+
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO auth_attempts (key, count, reset_at) VALUES (?, 1, ?)
+         ON CONFLICT(key) DO UPDATE SET count = 1, reset_at = excluded.reset_at`,
+      )
+      .bind(key, new Date(now + windowSeconds * 1000).toISOString()),
+    // Keep the rate-limit table from growing forever with expired buckets.
+    db
+      .prepare("DELETE FROM auth_attempts WHERE reset_at < ?")
+      .bind(new Date(now).toISOString()),
+  ]);
+  return null;
+}
+
+function clientAddress(request: Request): string {
+  return (
+    request.headers.get("cf-connecting-ip")?.trim() ||
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "unknown"
+  );
 }
 
 async function createSession(db: D1Database, userId: string): Promise<string> {
@@ -967,12 +1124,25 @@ async function fetchTmdbFilm(env: Env, id: number): Promise<FilmResponse | null>
 /* ------------------------------------------------------------------ */
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    throw new HttpError("Request body is too large.", 413);
+  }
+
   const text = await request.text();
-  if (text.length > MAX_BODY_BYTES) throw new Error("request body too large");
+  if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES) {
+    throw new HttpError("Request body is too large.", 413);
+  }
   if (!text) return {};
-  const parsed = JSON.parse(text) as unknown;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    throw new HttpError("Request body must be valid JSON.", 400);
+  }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("expected a JSON object");
+    throw new HttpError("Request body must be a JSON object.", 400);
   }
   return parsed as Record<string, unknown>;
 }

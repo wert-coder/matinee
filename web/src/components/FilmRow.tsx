@@ -27,7 +27,11 @@ export function FilmRow({ title, subtitle, items, showReason = false, seeAllHref
   function scroll(direction: number) {
     const node = scroller.current;
     if (!node) return;
-    node.scrollBy({ left: direction * Math.max(320, node.clientWidth * 0.78), behavior: "smooth" });
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    node.scrollBy({
+      left: direction * Math.max(320, node.clientWidth * 0.78),
+      behavior: reduced ? "auto" : "smooth",
+    });
   }
 
   return (

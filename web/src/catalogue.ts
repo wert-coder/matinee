@@ -8,10 +8,16 @@ let pending: Promise<Catalogue> | null = null;
 export function loadCatalogue(): Promise<Catalogue> {
   if (cached) return Promise.resolve(cached);
   if (!pending) {
-    pending = api.catalogue().then((data) => {
-      cached = data;
-      return data;
-    });
+    pending = api.catalogue()
+      .then((data) => {
+        cached = data;
+        return data;
+      })
+      .catch((reason: unknown) => {
+        // A failed request must not poison every later attempt for the life of the tab.
+        pending = null;
+        throw reason;
+      });
   }
   return pending;
 }
@@ -19,10 +25,15 @@ export function loadCatalogue(): Promise<Catalogue> {
 export function useCatalogue() {
   const [catalogue, setCatalogue] = useState<Catalogue | null>(cached);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (cached) return;
+    if (cached) {
+      setCatalogue(cached);
+      return;
+    }
     let alive = true;
+    setError(null);
     loadCatalogue()
       .then((data) => {
         if (alive) setCatalogue(data);
@@ -33,7 +44,7 @@ export function useCatalogue() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [attempt]);
 
   const byId = useMemo(() => {
     const map = new Map<number, Film>();
@@ -41,7 +52,7 @@ export function useCatalogue() {
     return map;
   }, [catalogue]);
 
-  return { catalogue, byId, error };
+  return { catalogue, byId, error, retry: () => setAttempt((value) => value + 1) };
 }
 
 export function starterFilms(catalogue: Catalogue, count = 12): Film[] {

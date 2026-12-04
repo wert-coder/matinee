@@ -1,10 +1,22 @@
-import { useCatalogue } from "../catalogue";
+import { useEffect, useState } from "react";
+import { api } from "../api";
 import { compact } from "../format";
 import { CheckIcon, FilmIcon, GlobeIcon, HeartIcon, InfoIcon, XIcon } from "../icons";
 import { Link } from "../router";
 
 export function HowItWorks() {
-  const { catalogue } = useCatalogue();
+  const [filmCount, setFilmCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api
+      .catalogueMeta(controller.signal)
+      .then((meta) => setFilmCount(meta.count))
+      .catch(() => {
+        // The count is a supporting detail; the page reads fine without it.
+      });
+    return () => controller.abort();
+  }, []);
 
   return (
     <div className="page page--how">
@@ -45,11 +57,13 @@ export function HowItWorks() {
           <div className="how-step">
             <span className="how-step__number">03</span>
             <div>
-              <h2>Every film gets a match.</h2>
+              <h2>Only real evidence gets a match.</h2>
               <p>
-                Matinee compares your fingerprint with every film in the catalogue. It blends that
-                fit with a light quality prior and a freshness nudge, then removes near-duplicates
-                so the feed doesn&apos;t become six versions of the same film.
+                A candidate needs an anchor before it can score: the same director, a shared lead
+                or two top-billed cast members, two specific shared keywords plus a shared genre,
+                or a rare keyword plus genre and language. Supporting-cast-only and genre-only
+                pairs never qualify. Anchored films are then ranked with quality, freshness,
+                availability, and confidence, and near-duplicates are removed.
               </p>
             </div>
           </div>
@@ -58,9 +72,10 @@ export function HowItWorks() {
             <div>
               <h2>You see the reason.</h2>
               <p>
-                “Because you loved <em>Parasite</em>” is not decoration. It comes from the strongest
-                shared signal between that film and the one being recommended — a director, a
-                cluster of keywords, a genre, an era.
+                A personal pick names its winning evidence — “Another Bong Joon Ho film, after{" "}
+                <em>Parasite</em>,” a shared lead, or a pair of specific keywords. If nothing clears
+                the anchor bar, Matinee says so and shows at most two editorial rows labelled as
+                not tuned to your ratings. It never invents a reason.
               </p>
             </div>
           </div>
@@ -124,7 +139,7 @@ export function HowItWorks() {
         <section className="how-data">
           <div>
             <p className="eyebrow">The catalogue</p>
-            <h2>{catalogue ? `${compact(catalogue.count)} films, one shelf.` : "A living catalogue."}</h2>
+            <h2>{filmCount ? `${compact(filmCount)} films, one shelf.` : "A living catalogue."}</h2>
             <p>
               Film data and posters come from TMDB. Streaming availability is provided by JustWatch
               through TMDB and is shown for your selected region. Matinee is not endorsed or

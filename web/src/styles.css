@@ -12,7 +12,7 @@
   --text: #f3f1eb;
   --text-2: #c8c6c0;
   --muted: #92959c;
-  --muted-2: #666a72;
+  --muted-2: #8a8f98;
   --accent: #ff5c47;
   --accent-2: #ffb0a4;
   --accent-ink: #180b08;
@@ -275,6 +275,15 @@ button:disabled {
   border-color: rgba(255, 92, 71, 0.5);
   color: var(--accent-2);
   background: var(--accent-soft);
+}
+
+.btn--danger {
+  background: #c8382c;
+  color: #fff;
+}
+
+.btn--danger:hover {
+  background: #d9483b;
 }
 
 .btn--ghost {
@@ -3473,6 +3482,21 @@ input::placeholder {
   font-size: 16px;
 }
 
+.palette__clear {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.palette__clear:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+}
+
 .palette__label {
   display: flex;
   justify-content: space-between;
@@ -3722,6 +3746,56 @@ input::placeholder {
   background: var(--muted-2);
 }
 
+.account__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account__danger {
+  align-self: center;
+  min-height: 32px;
+  margin-top: 12px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #ff9a8c;
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.account__danger:hover {
+  background: rgba(255, 92, 71, 0.08);
+  color: #ffb0a4;
+}
+
+.account__danger-zone {
+  margin-top: 17px;
+  padding: 14px;
+  border: 1px solid rgba(255, 92, 71, 0.32);
+  border-radius: 12px;
+  background: rgba(255, 92, 71, 0.05);
+}
+
+.account__danger-title {
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+}
+
+.account__confirm {
+  display: flex;
+  gap: 8px;
+}
+
+.account__confirm .btn {
+  flex: 1;
+}
+
 .account__form {
   display: flex;
   flex-direction: column;
@@ -3766,8 +3840,11 @@ input::placeholder {
 
 .account__guest {
   align-self: center;
+  min-height: 32px;
   margin-top: 15px;
+  padding: 6px 10px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted);
   font-size: 11px;
@@ -4154,4 +4231,12 @@ input::placeholder {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* Several controls reset the UA outline; keep keyboard focus visible anyway. */
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent-2);
+  outline-offset: 2px;
 }
