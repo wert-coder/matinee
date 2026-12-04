@@ -141,3 +141,44 @@ test("guest discovery, search, and account session flow", async () => {
     await context.close();
   }
 });
+
+test("surprise picks can be re-rolled from the film page", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  try {
+    await page.goto(`${server.base}/browse`, { waitUntil: "domcontentloaded" });
+    await page.locator(".film-grid .film-card").first().waitFor({ timeout: 15_000 });
+
+    await page.getByRole("button", { name: "Surprise me", exact: true }).click();
+    await page.waitForURL(/\/film\/\d+$/, { timeout: 15_000 });
+    await page.locator("#film-title").waitFor({ timeout: 15_000 });
+    const first = page.url();
+
+    const again = page.getByRole("button", { name: "Surprise me again", exact: true });
+    await again.waitFor({ timeout: 10_000 });
+    await again.click();
+    await page.waitForURL(
+      (url) => /\/film\/\d+$/.test(url.pathname) && url.href !== first,
+      { timeout: 15_000 },
+    );
+    await page.locator("#film-title").waitFor({ timeout: 15_000 });
+    const second = page.url();
+    assert.notEqual(second, first);
+
+    await page.getByRole("button", { name: "Surprise me again", exact: true }).click();
+    await page.waitForURL(
+      (url) => /\/film\/\d+$/.test(url.pathname) && url.href !== second,
+      { timeout: 15_000 },
+    );
+
+    assert.deepEqual(pageErrors, [], "re-rolling surprise has no uncaught errors");
+  } finally {
+    await context.close();
+  }
+});

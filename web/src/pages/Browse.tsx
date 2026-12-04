@@ -4,6 +4,7 @@ import { compact, plural, regionName } from "../format";
 import { SearchIcon, ShuffleIcon, SlidersIcon } from "../icons";
 import { navigate, useLocation } from "../router";
 import { useTaste } from "../store";
+import { pickSurprise, rememberSurprisePool } from "../surprise";
 import { FilmCard } from "../components/FilmCard";
 import { RowSkeleton } from "../components/Skeleton";
 import { EmptyState } from "../components/EmptyState";
@@ -113,9 +114,11 @@ export function Browse() {
   }
 
   function surprise() {
-    if (!filtered.length) return;
-    const film = filtered[Math.floor(Math.random() * Math.min(filtered.length, 300))];
-    if (film) navigate(`/film/${film.id}`);
+    const pool = filtered.slice(0, 300);
+    const film = pickSurprise(pool);
+    if (!film) return;
+    rememberSurprisePool(pool.map((entry) => entry.id));
+    navigate(`/film/${film.id}`);
   }
 
   if (error) {
