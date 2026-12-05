@@ -182,3 +182,40 @@ test("surprise picks can be re-rolled from the film page", async () => {
     await context.close();
   }
 });
+
+test("surprise never offers a film you already rated", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  try {
+    await page.goto(`${server.base}/browse?q=Sicario`, { waitUntil: "domcontentloaded" });
+    const cards = page.locator(".film-grid .film-card");
+    await cards.first().waitFor({ timeout: 15_000 });
+    assert.equal(await cards.count(), 1, "the search narrows to one film");
+
+    const surprise = page
+      .getByRole("button", { name: "Surprise me", exact: true })
+      .first();
+    assert.equal(await surprise.isDisabled(), false);
+
+    await page.getByRole("button", { name: "Love Sicario", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Remove love for Sicario", exact: true })
+      .waitFor();
+    await page
+      .locator('button:has-text("Surprise me"):disabled')
+      .first()
+      .waitFor({ timeout: 10_000 });
+
+    assert.equal(await surprise.isDisabled(), true, "the only result is now rated");
+    assert.equal(new URL(page.url()).pathname, "/browse");
+    assert.deepEqual(pageErrors, [], "the rated-only surprise state has no errors");
+  } finally {
+    await context.close();
+  }
+});

@@ -15,7 +15,12 @@ import {
 } from "../icons";
 import { Link, navigate } from "../router";
 import { setRegion, toggleRating, toggleWatchlist, useTaste } from "../store";
-import { pickSurprise, readSurprisePool, rememberSurprisePool } from "../surprise";
+import {
+  eligibleSurprises,
+  pickSurprise,
+  readSurprisePool,
+  rememberSurprisePool,
+} from "../surprise";
 import type { Film, Pick } from "../types";
 import { FilmRow, type RowItem } from "../components/FilmRow";
 import { Poster } from "../components/Poster";
@@ -71,28 +76,41 @@ export function Film({ id }: { id: number }) {
       return similarFilm ? { film: similarFilm, pick } : null;
     })
     .filter((item): item is RowItem => item !== null);
-  const canSurprise = Boolean(catalogue) || picks.length > 0;
+
+  const rememberedPool = eligibleSurprises(
+    readSurprisePool()
+      .map((filmId) => byId.get(filmId))
+      .filter((candidate): candidate is Film => Boolean(candidate)),
+    taste.ratings,
+    taste.watchlist,
+    currentFilm.id,
+  );
+  const similarPool = eligibleSurprises(
+    picks
+      .map((pick) => byId.get(pick.id))
+      .filter((candidate): candidate is Film => Boolean(candidate)),
+    taste.ratings,
+    taste.watchlist,
+    currentFilm.id,
+  );
+  const fallbackPool = eligibleSurprises(
+    (catalogue?.films ?? []).filter(
+      (candidate) => candidate.voteCount >= 250 && candidate.voteAverage >= 6.4,
+    ),
+    taste.ratings,
+    taste.watchlist,
+    currentFilm.id,
+  );
+  const surpriseCandidates =
+    [rememberedPool, similarPool, fallbackPool].find(
+      (candidates) => candidates.length > 0,
+    ) ?? [];
+  const canSurprise = surpriseCandidates.length > 0;
 
   function surpriseAgain() {
-    const remembered = readSurprisePool()
-      .map((filmId) => byId.get(filmId))
-      .filter((candidate): candidate is Film => Boolean(candidate));
-    const similarPool = picks
-      .map((pick) => byId.get(pick.id))
-      .filter((candidate): candidate is Film => Boolean(candidate));
-    const fallbackPool = (catalogue?.films ?? []).filter(
-      (candidate) =>
-        candidate.id !== currentFilm.id &&
-        taste.ratings[candidate.id] !== -1 &&
-        candidate.voteCount >= 250 &&
-        candidate.voteAverage >= 6.4,
-    );
-    const pool = [remembered, similarPool, fallbackPool].find((candidates) =>
-      candidates.some((candidate) => candidate.id !== currentFilm.id),
-    ) ?? [];
-    const picked = pickSurprise(pool, currentFilm.id);
+    const picked = pickSurprise(surpriseCandidates);
     if (!picked) return;
-    rememberSurprisePool(pool.map((candidate) => candidate.id));
+    rememberSurprisePool(surpriseCandidates.map((candidate) => candidate.id));
     navigate(`/film/${picked.id}`);
   }
 
@@ -113,7 +131,13 @@ export function Film({ id }: { id: number }) {
               className="btn btn--secondary btn--small surprise-again"
               onClick={surpriseAgain}
               disabled={!canSurprise}
-              title={canSurprise ? "Pick another film for me" : "Loading films…"}
+              title={
+                canSurprise
+                  ? "Pick another film for me"
+                  : catalogue
+                    ? "No unseen films left to surprise you with"
+                    : "Loading films…"
+              }
             >
               <ShuffleIcon size={15} /> Surprise me again
             </button>
