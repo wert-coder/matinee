@@ -12,7 +12,7 @@ import {
   XIcon,
 } from "../icons";
 import { likedFilms, toggleRating, toggleWatchlist, useTaste, watchlistFilms } from "../store";
-import { pickSurprise, rememberSurprisePool } from "../surprise";
+import { eligibleSurprises, pickSurprise, rememberSurprisePool } from "../surprise";
 import type { Film, Pick, RecommendationRow } from "../types";
 import { FilmRow, type RowItem } from "../components/FilmRow";
 import { PageSkeleton } from "../components/Skeleton";
@@ -67,13 +67,17 @@ export function Discover() {
   const watchlist = watchlistFilms(taste);
   const watchlistRow: RowItem[] = watchlist.slice(0, 12).map((film) => ({ film }));
   const showStarter = loves === 0;
+  const personalised = rows.flatMap((row) => row.items.map((item) => item.film));
+  const surpriseCandidates = eligibleSurprises(
+    personalised.length ? personalised : starterSet,
+    taste.ratings,
+    taste.watchlist,
+  );
 
   function surprise() {
-    const personalised = rows.flatMap((row) => row.items.map((item) => item.film));
-    const pool = personalised.length ? personalised : starterSet;
-    const picked = pickSurprise(pool);
+    const picked = pickSurprise(surpriseCandidates);
     if (!picked) return;
-    rememberSurprisePool(pool.map((film) => film.id));
+    rememberSurprisePool(surpriseCandidates.map((film) => film.id));
     navigate(`/film/${picked.id}`);
   }
 
@@ -113,7 +117,17 @@ export function Discover() {
               </div>
             </div>
             <div className="taste-strip__actions">
-              <button type="button" className="btn btn--ghost btn--small" onClick={surprise}>
+              <button
+                type="button"
+                className="btn btn--ghost btn--small"
+                onClick={surprise}
+                disabled={!surpriseCandidates.length}
+                title={
+                  surpriseCandidates.length
+                    ? "Pick a film from your feed"
+                    : "You've already rated every film in your feed"
+                }
+              >
                 <ShuffleIcon size={16} /> Surprise me
               </button>
               <Link to="/taste" className="text-link">

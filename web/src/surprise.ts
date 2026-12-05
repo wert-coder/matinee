@@ -1,6 +1,27 @@
+import type { RatingValue } from "./types";
+
 const POOL_KEY = "matinee.surprise.pool";
 const SEEN_KEY = "matinee.surprise.seen";
 const SEEN_LIMIT = 24;
+
+/**
+ * Surprise should only offer something the viewer has not already judged or
+ * saved. Filtering here keeps every entry point on the same rule.
+ */
+export function eligibleSurprises<T extends { id: number }>(
+  pool: T[],
+  ratings: Record<number, RatingValue>,
+  watchlist: number[],
+  currentId?: number,
+): T[] {
+  const saved = new Set(watchlist);
+  return pool.filter(
+    (item) =>
+      item.id !== currentId &&
+      ratings[item.id] === undefined &&
+      !saved.has(item.id),
+  );
+}
 
 function readIds(key: string): number[] {
   if (typeof window === "undefined") return [];

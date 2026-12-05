@@ -4,7 +4,7 @@ import { compact, plural, regionName } from "../format";
 import { SearchIcon, ShuffleIcon, SlidersIcon } from "../icons";
 import { navigate, useLocation } from "../router";
 import { useTaste } from "../store";
-import { pickSurprise, rememberSurprisePool } from "../surprise";
+import { eligibleSurprises, pickSurprise, rememberSurprisePool } from "../surprise";
 import { FilmCard } from "../components/FilmCard";
 import { RowSkeleton } from "../components/Skeleton";
 import { EmptyState } from "../components/EmptyState";
@@ -89,6 +89,16 @@ export function Browse() {
     return films;
   }, [catalogue, deferredQuery, genre, decade, provider, sort, taste.region]);
 
+  const surpriseCandidates = useMemo(
+    () => eligibleSurprises(filtered, taste.ratings, taste.watchlist),
+    [filtered, taste.ratings, taste.watchlist],
+  );
+  const surpriseTitle = !filtered.length
+    ? "No films match these filters"
+    : surpriseCandidates.length
+      ? "Pick a film from these results"
+      : "You've already rated every film in these results";
+
   useEffect(() => {
     setVisible(PAGE);
   }, [deferredQuery, genre, decade, provider, sort]);
@@ -114,7 +124,7 @@ export function Browse() {
   }
 
   function surprise() {
-    const pool = filtered.slice(0, 300);
+    const pool = surpriseCandidates.slice(0, 300);
     const film = pickSurprise(pool);
     if (!film) return;
     rememberSurprisePool(pool.map((entry) => entry.id));
@@ -141,7 +151,13 @@ export function Browse() {
               releases, modern classics, and the ones you meant to see years ago.
             </p>
           </div>
-          <button type="button" className="btn btn--secondary hide-mobile" onClick={surprise}>
+          <button
+            type="button"
+            className="btn btn--secondary hide-mobile"
+            onClick={surprise}
+            disabled={!surpriseCandidates.length}
+            title={surpriseTitle}
+          >
             <ShuffleIcon size={17} /> Surprise me
           </button>
         </header>
@@ -229,7 +245,13 @@ export function Browse() {
             {provider ? ` on ${providers.find((item) => item.id === Number(provider))?.name ?? "your service"}` : ""}
             {provider ? ` in ${regionName(taste.region)}` : ""}
           </p>
-          <button type="button" className="text-link show-mobile" onClick={surprise}>
+          <button
+            type="button"
+            className="text-link show-mobile"
+            onClick={surprise}
+            disabled={!surpriseCandidates.length}
+            title={surpriseTitle}
+          >
             <ShuffleIcon size={15} /> Surprise me
           </button>
         </div>
