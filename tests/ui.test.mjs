@@ -183,6 +183,31 @@ test("surprise picks can be re-rolled from the film page", async () => {
   }
 });
 
+test("browse search matches titles without accents", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  try {
+    await page.goto(`${server.base}/browse?q=amelie`, { waitUntil: "domcontentloaded" });
+    await page
+      .locator(".film-card__title", { hasText: "Amélie" })
+      .first()
+      .waitFor({ timeout: 15_000 });
+    assert.ok(
+      (await page.locator(".film-card__title", { hasText: "Amélie" }).count()) >= 1,
+      "unaccented browse search finds the accented title",
+    );
+    assert.deepEqual(pageErrors, [], "accent-folded browse search has no errors");
+  } finally {
+    await context.close();
+  }
+});
+
 test("surprise never offers a film you already rated", async () => {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 1000 },

@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { catalogueDecades, catalogueGenres, streamingProviders, useCatalogue } from "../catalogue";
-import { compact, plural, regionName } from "../format";
+import { compact, normalise, plural, regionName } from "../format";
 import { SearchIcon, ShuffleIcon, SlidersIcon } from "../icons";
 import { navigate, useLocation } from "../router";
 import { useTaste } from "../store";
@@ -50,23 +50,23 @@ export function Browse() {
 
   const filtered = useMemo(() => {
     if (!catalogue) return [];
-    const needle = deferredQuery.trim().toLowerCase();
+    const needle = normalise(deferredQuery);
     const providerId = provider ? Number(provider) : null;
     let films = catalogue.films.filter((film) => {
       if (genre && !film.genres.includes(genre)) return false;
       if (decade && Math.floor((film.year ?? 0) / 10) * 10 !== Number(decade)) return false;
       if (providerId !== null && !(film.watch[taste.region]?.f ?? []).includes(providerId)) return false;
       if (needle) {
-        const haystack = [
-          film.title,
-          film.director ?? "",
-          ...film.cast,
-          ...film.genres,
-          ...film.keywords,
-          String(film.year ?? ""),
-        ]
-          .join(" ")
-          .toLowerCase();
+        const haystack = normalise(
+          [
+            film.title,
+            film.director ?? "",
+            ...film.cast,
+            ...film.genres,
+            ...film.keywords,
+            String(film.year ?? ""),
+          ].join(" "),
+        );
         if (!haystack.includes(needle)) return false;
       }
       return true;

@@ -15,6 +15,18 @@ export function backdrop(film: Pick<Film, "backdropPath">, size: "w780" | "w1280
   return image(film.backdropPath, size);
 }
 
+/**
+ * Fold case and diacritics so "amelie" matches "Amélie", the same way the
+ * server-side search does.
+ */
+export function normalise(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
 export function compact(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
