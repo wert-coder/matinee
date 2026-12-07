@@ -223,6 +223,49 @@ test("back to browse keeps the filters that led to the film", async () => {
   }
 });
 
+test("changing region drops a service the new region doesn't offer", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  try {
+    // Hulu is offered in the US catalogue, but not in the UK one.
+    await page.goto(`${server.base}/browse?provider=15`, { waitUntil: "domcontentloaded" });
+    await page.locator(".film-grid .film-card").first().waitFor({ timeout: 15_000 });
+    assert.match(
+      await page.locator(".browse-meta p").textContent(),
+      /on Hulu in United States/,
+    );
+
+    await page.locator(".film-card__link").first().click();
+    await page.waitForURL(/\/film\/\d+$/, { timeout: 15_000 });
+    await page.locator("#film-title").waitFor({ timeout: 15_000 });
+    await page.getByLabel("Streaming region").selectOption("GB");
+
+    await page.getByRole("link", { name: "Back to browse" }).click();
+    await page.waitForURL(
+      (url) => url.pathname === "/browse" && !url.searchParams.has("provider"),
+      { timeout: 15_000 },
+    );
+
+    const service = page.getByLabel("Streaming service");
+    assert.equal(await service.inputValue(), "");
+    assert.equal(await service.locator("option:checked").textContent(), "Any service");
+    await page.locator(".film-grid .film-card").first().waitFor({ timeout: 15_000 });
+
+    const meta = await page.locator(".browse-meta p").textContent();
+    assert.doesNotMatch(meta, /on your service/, "the stale service is not reported");
+    assert.match(meta, /films? found/, "the region's full catalogue is shown");
+    assert.deepEqual(pageErrors, [], "changing region has no uncaught errors");
+  } finally {
+    await context.close();
+  }
+});
+
 test("browse search matches titles without accents", async () => {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 1000 },

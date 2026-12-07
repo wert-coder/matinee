@@ -44,18 +44,32 @@ export function Browse() {
   const genres = useMemo(() => (catalogue ? catalogueGenres(catalogue) : []), [catalogue]);
   const decades = useMemo(() => (catalogue ? catalogueDecades(catalogue) : []), [catalogue]);
   const providers = useMemo(
-    () => (catalogue ? streamingProviders(catalogue, taste.region).slice(0, 14) : []),
+    () => (catalogue ? streamingProviders(catalogue, taste.region) : []),
     [catalogue, taste.region],
   );
+  const providerOptions = useMemo(() => {
+    const options = providers.slice(0, 14);
+    const selected = providers.find((item) => item.id === Number(provider));
+    if (selected && !options.includes(selected)) options.push(selected);
+    return options;
+  }, [providers, provider]);
+  const activeProvider = useMemo(() => {
+    if (!provider) return null;
+    return providers.some((item) => item.id === Number(provider)) ? Number(provider) : null;
+  }, [provider, providers]);
+
+  // A region change can leave a service filter that this region doesn't offer.
+  useEffect(() => {
+    if (catalogue && provider && activeProvider === null) setProvider("");
+  }, [catalogue, provider, activeProvider]);
 
   const filtered = useMemo(() => {
     if (!catalogue) return [];
     const needle = normalise(deferredQuery);
-    const providerId = provider ? Number(provider) : null;
     let films = catalogue.films.filter((film) => {
       if (genre && !film.genres.includes(genre)) return false;
       if (decade && Math.floor((film.year ?? 0) / 10) * 10 !== Number(decade)) return false;
-      if (providerId !== null && !(film.watch[taste.region]?.f ?? []).includes(providerId)) return false;
+      if (activeProvider !== null && !(film.watch[taste.region]?.f ?? []).includes(activeProvider)) return false;
       if (needle) {
         const haystack = normalise(
           [
@@ -87,7 +101,7 @@ export function Browse() {
       films.sort((a, b) => b.popularity - a.popularity);
     }
     return films;
-  }, [catalogue, deferredQuery, genre, decade, provider, sort, taste.region]);
+  }, [catalogue, deferredQuery, genre, decade, activeProvider, sort, taste.region]);
 
   const surpriseCandidates = useMemo(
     () => eligibleSurprises(filtered, taste.ratings, taste.watchlist),
@@ -204,7 +218,7 @@ export function Browse() {
               <span className="sr-only">Streaming service</span>
               <select value={provider} onChange={(event) => setProvider(event.target.value)}>
                 <option value="">Any service</option>
-                {providers.map((item) => (
+                {providerOptions.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name}
                   </option>
@@ -242,8 +256,8 @@ export function Browse() {
         <div className="browse-meta">
           <p>
             {catalogue ? `${plural(filtered.length, "film")} found` : "Loading films…"}
-            {provider ? ` on ${providers.find((item) => item.id === Number(provider))?.name ?? "your service"}` : ""}
-            {provider ? ` in ${regionName(taste.region)}` : ""}
+            {activeProvider ? ` on ${providers.find((item) => item.id === activeProvider)?.name ?? "your service"}` : ""}
+            {activeProvider ? ` in ${regionName(taste.region)}` : ""}
           </p>
           <button
             type="button"
