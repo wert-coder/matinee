@@ -10,6 +10,16 @@ if (typeof window !== "undefined" && "scrollRestoration" in window.history) {
   window.history.scrollRestoration = "manual";
 }
 
+interface MatineeHistoryState {
+  matineeScroll?: number;
+  matineeFrom?: string;
+  matineeBrowse?: string;
+}
+
+function historyState(): MatineeHistoryState {
+  return (window.history.state ?? {}) as MatineeHistoryState;
+}
+
 function currentLocation(): Location {
   if (typeof window === "undefined") return { pathname: "/", search: "" };
   return { pathname: window.location.pathname, search: window.location.search };
@@ -44,6 +54,18 @@ export function usePath(): string {
   return useLocation().pathname;
 }
 
+/**
+ * The filtered Browse URL that led to the current film, so "Back to browse"
+ * can return to the same genre, decade, service, and sort.
+ */
+export function browseReturnHref(): string {
+  if (typeof window === "undefined") return "/browse";
+  const candidate = historyState().matineeBrowse;
+  return typeof candidate === "string" && candidate.startsWith("/browse")
+    ? candidate
+    : "/browse";
+}
+
 export function navigate(to: string) {
   const target = new URL(to, window.location.href);
   const current = `${window.location.pathname}${window.location.search}`;
@@ -53,13 +75,30 @@ export function navigate(to: string) {
     return;
   }
 
+  const state = historyState();
+  const browseReturn = current.startsWith("/browse")
+    ? current
+    : typeof state.matineeBrowse === "string" &&
+        state.matineeBrowse.startsWith("/browse")
+      ? state.matineeBrowse
+      : null;
+  const filmTarget = target.pathname.startsWith("/film/");
+
   // Remember where this entry was before leaving it so Back can return there.
   window.history.replaceState(
-    { ...(window.history.state ?? {}), matineeScroll: window.scrollY },
+    { ...state, matineeScroll: window.scrollY },
     "",
     current,
   );
-  window.history.pushState({ matineeScroll: 0 }, "", `${next}${target.hash}`);
+  window.history.pushState(
+    {
+      matineeScroll: 0,
+      matineeFrom: current,
+      ...(filmTarget && browseReturn ? { matineeBrowse: browseReturn } : {}),
+    },
+    "",
+    `${next}${target.hash}`,
+  );
   window.dispatchEvent(new PopStateEvent("popstate"));
   scrollToPosition(0);
 }

@@ -13,7 +13,7 @@ import {
   XIcon,
   BookmarkIcon,
 } from "../icons";
-import { Link, navigate } from "../router";
+import { Link, browseReturnHref, navigate } from "../router";
 import { setRegion, toggleRating, toggleWatchlist, useTaste } from "../store";
 import {
   eligibleSurprises,
@@ -106,6 +106,7 @@ export function Film({ id }: { id: number }) {
       (candidates) => candidates.length > 0,
     ) ?? [];
   const canSurprise = surpriseCandidates.length > 0;
+  const backToBrowse = browseReturnHref();
 
   function surpriseAgain() {
     const picked = pickSurprise(surpriseCandidates);
@@ -123,7 +124,7 @@ export function Film({ id }: { id: number }) {
         </div>
         <div className="detail-hero__content">
           <div className="detail-topline">
-            <Link to="/browse" className="back-link">
+            <Link to={backToBrowse} className="back-link">
               <ArrowLeftIcon size={16} /> Back to browse
             </Link>
             <button

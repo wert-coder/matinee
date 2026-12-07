@@ -183,6 +183,46 @@ test("surprise picks can be re-rolled from the film page", async () => {
   }
 });
 
+test("back to browse keeps the filters that led to the film", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  try {
+    await page.goto(`${server.base}/browse?genre=Horror&sort=rating`, {
+      waitUntil: "domcontentloaded",
+    });
+    const firstCard = page.locator(".film-grid .film-card").first();
+    await firstCard.waitFor({ timeout: 15_000 });
+    const firstTitle = await page.locator(".film-card__title").first().textContent();
+
+    await firstCard.locator(".film-card__link").click();
+    await page.waitForURL(/\/film\/\d+$/, { timeout: 15_000 });
+    await page.locator("#film-title").waitFor({ timeout: 15_000 });
+
+    await page.getByRole("link", { name: "Back to browse" }).click();
+    await page.waitForURL(/\/browse\?/, { timeout: 15_000 });
+    const url = new URL(page.url());
+    assert.equal(url.pathname, "/browse");
+    assert.equal(url.searchParams.get("genre"), "Horror");
+    assert.equal(url.searchParams.get("sort"), "rating");
+
+    await page.locator(".film-grid .film-card").first().waitFor({ timeout: 15_000 });
+    assert.equal(
+      await page.locator(".film-card__title").first().textContent(),
+      firstTitle,
+      "the same filtered ordering is restored",
+    );
+    assert.deepEqual(pageErrors, [], "returning to browse has no uncaught errors");
+  } finally {
+    await context.close();
+  }
+});
+
 test("browse search matches titles without accents", async () => {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 1000 },
