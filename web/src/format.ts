@@ -16,14 +16,18 @@ export function backdrop(film: Pick<Film, "backdropPath">, size: "w780" | "w1280
 }
 
 /**
- * Fold case and diacritics so "amelie" matches "Amélie", the same way the
- * server-side search does.
+ * Fold case, diacritics, and punctuation so "amelie" matches "Amélie" and
+ * "wicked for good" matches "Wicked: For Good", the same way the server-side
+ * search does.
  */
 export function normalise(value: string): string {
   return value
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ")
     .trim();
 }
 

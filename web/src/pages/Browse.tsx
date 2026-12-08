@@ -66,6 +66,8 @@ export function Browse() {
   const filtered = useMemo(() => {
     if (!catalogue) return [];
     const needle = normalise(deferredQuery);
+    // A query made only of punctuation folds to nothing; don't show everything.
+    if (!needle && deferredQuery.trim()) return [];
     let films = catalogue.films.filter((film) => {
       if (genre && !film.genres.includes(genre)) return false;
       if (decade && Math.floor((film.year ?? 0) / 10) * 10 !== Number(decade)) return false;

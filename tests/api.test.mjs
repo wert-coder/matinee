@@ -124,6 +124,20 @@ test("health, input limits, and catalogue routes", async () => {
   assert.equal(missing.status, 404);
 });
 
+test("search folds punctuation and marks catalogue films", async () => {
+  const query = encodeURIComponent("wicked for good");
+  const response = await api(`/api/search?q=${query}`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  const hit = body.results.find((result) => result.title === "Wicked: For Good");
+  assert.ok(hit, "a punctuation-free query finds the catalogue film");
+  assert.equal(hit.id, film("Wicked: For Good").id);
+  assert.equal(hit.inCatalogue, true);
+
+  const punctuation = await api(`/api/search?q=${encodeURIComponent("!!!")}`);
+  assert.deepEqual((await punctuation.json()).results, []);
+});
+
 test("auth responses are generic and account deletion removes access", async () => {
   const stamp = Date.now();
   const email = `api-auth-${stamp}@example.com`;

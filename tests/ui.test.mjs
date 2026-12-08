@@ -291,6 +291,43 @@ test("browse search matches titles without accents", async () => {
   }
 });
 
+test("browse search ignores punctuation", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  try {
+    await page.goto(`${server.base}/browse?q=spider%20man`, {
+      waitUntil: "domcontentloaded",
+    });
+    await page
+      .locator(".film-card__title", { hasText: "Spider-Man" })
+      .first()
+      .waitFor({ timeout: 15_000 });
+
+    await page.goto(`${server.base}/browse?q=wicked%20for%20good`, {
+      waitUntil: "domcontentloaded",
+    });
+    await page
+      .locator(".film-card__title", { hasText: "Wicked: For Good" })
+      .first()
+      .waitFor({ timeout: 15_000 });
+
+    await page.goto(`${server.base}/browse?q=%21%21%21`, {
+      waitUntil: "domcontentloaded",
+    });
+    await page.locator(".empty-state").waitFor({ timeout: 15_000 });
+
+    assert.deepEqual(pageErrors, [], "punctuation-free browse search has no errors");
+  } finally {
+    await context.close();
+  }
+});
+
 test("surprise never offers a film you already rated", async () => {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 1000 },

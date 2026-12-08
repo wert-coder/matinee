@@ -254,6 +254,11 @@ async function handleSearch(env: Env, url: URL): Promise<Response> {
 
   const catalogue = await getCatalogue(env, new URL(url).origin);
   const needle = normalise(query);
+  if (!needle) {
+    return json({ results: [], query } satisfies SearchResponse, {
+      headers: { "cache-control": "public, max-age=60" },
+    });
+  }
   const results: SearchResult[] = [];
 
   const scored = catalogue.films
@@ -284,6 +289,12 @@ async function handleSearch(env: Env, url: URL): Promise<Response> {
       seen.add(result.id);
       results.push(result);
     }
+  }
+
+  // A live TMDB result can still be a film the catalogue already knows about.
+  const catalogueIds = new Set(catalogue.films.map((film) => film.id));
+  for (const result of results) {
+    if (catalogueIds.has(result.id)) result.inCatalogue = true;
   }
 
   const seenTitles = new Set<string>();
@@ -317,6 +328,9 @@ function normalise(value: string): string {
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ")
     .trim();
 }
 
