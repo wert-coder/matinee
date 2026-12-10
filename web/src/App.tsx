@@ -74,6 +74,18 @@ export function App() {
   const filmMatch = path.match(/^\/film\/(\d+)$/);
   const filmId = filmMatch ? Number(filmMatch[1]) : null;
 
+  const accountName = taste.user ? taste.user.email.split("@")[0] : "Guest";
+  const accountStatus = taste.user
+    ? taste.syncError
+      ? "Not synced"
+      : taste.saving || taste.outbox.length
+        ? "Saving…"
+        : "Synced"
+    : "Save your taste";
+  const accountLabel = taste.user
+    ? `${accountName} ${accountStatus}, account for ${taste.user.email}`
+    : `${accountName} ${accountStatus}, account menu`;
+
   let page = <NotFound />;
   if (path === "/") page = <Discover />;
   else if (path === "/browse") page = <Browse />;
@@ -106,36 +118,29 @@ export function App() {
               type="button"
               className="search-trigger"
               onClick={() => setSearchOpen(true)}
-              aria-label="Search films"
+              aria-label="Search ⌘K for films"
+              aria-keyshortcuts="Meta+K Control+K"
               aria-haspopup="dialog"
               aria-expanded={searchOpen}
             >
               <SearchIcon size={18} />
-              <span>Search</span>
+              <span>Search</span>{" "}
               <kbd>⌘K</kbd>
             </button>
             <button
               type="button"
               className="account-trigger"
               onClick={() => setAccountOpen(true)}
-              aria-label={taste.user ? `Account for ${taste.user.email}` : "Guest account, save your taste"}
+              aria-label={accountLabel}
               aria-haspopup="dialog"
               aria-expanded={accountOpen}
             >
-              <span className="account-trigger__avatar">
+              <span className="account-trigger__avatar" aria-hidden="true">
                 {taste.user ? taste.user.email.slice(0, 1).toUpperCase() : <UserIcon size={18} />}
               </span>
               <span className="account-trigger__copy">
-                <strong>{taste.user ? taste.user.email.split("@")[0] : "Guest"}</strong>
-                <span>
-                  {taste.user
-                    ? taste.syncError
-                      ? "Not synced"
-                      : taste.saving || taste.outbox.length
-                        ? "Saving…"
-                        : "Synced"
-                    : "Save your taste"}
-                </span>
+                <strong>{accountName}</strong>{" "}
+                <span>{accountStatus}</span>
               </span>
             </button>
           </div>

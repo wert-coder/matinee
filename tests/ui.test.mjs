@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test, { after, before } from "node:test";
 import { chromium } from "playwright";
 import { startServer } from "./helpers/server.mjs";
+
+const axeSource = await readFile(
+  new URL("../node_modules/axe-core/axe.min.js", import.meta.url),
+  "utf8",
+);
 
 let server;
 let browser;
@@ -39,8 +45,9 @@ test("guest discovery, search, and account session flow", async () => {
     await page.locator("#welcome-title").waitFor({ timeout: 15_000 });
     assert.match(await page.locator("#welcome-title").textContent(), /Find something/i);
     assert.equal(
-      await page.locator(".account-trigger").getAttribute("aria-label"),
-      "Guest account, save your taste",
+      await page.getByRole("button", { name: /Guest Save your taste/i }).count(),
+      1,
+      "the account trigger names both its visible lines",
     );
 
     await page.locator('.topnav__link[href="/browse"]').click();
@@ -49,7 +56,7 @@ test("guest discovery, search, and account session flow", async () => {
     });
     await page.locator(".film-grid .film-card").first().waitFor({ timeout: 15_000 });
 
-    const search = page.getByRole("button", { name: "Search films" });
+    const search = page.getByRole("button", { name: /^Search/ });
     await search.click();
     const input = page.getByRole("combobox", { name: "Search for a film" });
     await input.waitFor({ timeout: 10_000 });
@@ -96,12 +103,8 @@ test("guest discovery, search, and account session flow", async () => {
       `signup failed (${signupResponse.status()}): ${await signupResponse.text()}`,
     );
     await signupDialog.waitFor({ state: "detached", timeout: 20_000 });
-    await page.waitForFunction(
-      (address) =>
-        document.querySelector(".account-trigger")?.getAttribute("aria-label") === `Account for ${address}`,
-      email,
-      { timeout: 15_000 },
-    );
+    const signedInName = new RegExp(`${email.split("@")[0]} Synced`);
+    await page.getByRole("button", { name: signedInName }).waitFor({ timeout: 15_000 });
 
     await page.locator(".account-trigger").click();
     const accountDialog = page.getByRole("dialog", { name: "Your account" });
@@ -114,22 +117,13 @@ test("guest discovery, search, and account session flow", async () => {
     await accountDialog.getByRole("button", { name: "Close" }).click();
 
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForFunction(
-      (address) =>
-        document.querySelector(".account-trigger")?.getAttribute("aria-label") === `Account for ${address}`,
-      email,
-      { timeout: 15_000 },
-    );
+    await page.getByRole("button", { name: signedInName }).waitFor({ timeout: 15_000 });
 
     await page.locator(".account-trigger").click();
     await page.getByRole("button", { name: "Sign out" }).click();
-    await page.waitForFunction(
-      () =>
-        document.querySelector(".account-trigger")?.getAttribute("aria-label") ===
-        "Guest account, save your taste",
-      undefined,
-      { timeout: 15_000 },
-    );
+    await page
+      .getByRole("button", { name: /Guest Save your taste/i })
+      .waitFor({ timeout: 15_000 });
 
     assert.deepEqual(pageErrors, [], "the page has no uncaught errors");
     assert.deepEqual(
@@ -360,6 +354,57 @@ test("surprise never offers a film you already rated", async () => {
     assert.equal(await surprise.isDisabled(), true, "the only result is now rated");
     assert.equal(new URL(page.url()).pathname, "/browse");
     assert.deepEqual(pageErrors, [], "the rated-only surprise state has no errors");
+  } finally {
+    await context.close();
+  }
+});
+
+test("discovery and browse pass WCAG A/AA checks", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+
+  try {
+    for (const viewport of [
+      { name: "desktop", width: 1440, height: 1000 },
+      { name: "mobile", width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+
+      for (const [route, ready] of [
+        ["/", "#welcome-title"],
+        ["/browse", ".film-grid .film-card"],
+      ]) {
+        await page.goto(`${server.base}${route}`, { waitUntil: "domcontentloaded" });
+        await page.locator(ready).first().waitFor({ timeout: 15_000 });
+        await page.evaluate(axeSource);
+        await page.waitForTimeout(300);
+
+        const violations = await page.evaluate(async () => {
+          await document.fonts.ready;
+          const result = await window.axe.run(document, {
+            runOnly: {
+              type: "tag",
+              values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"],
+            },
+          });
+          return result.violations.map((violation) => ({
+            id: violation.id,
+            impact: violation.impact,
+            help: violation.help,
+            targets: violation.nodes.slice(0, 5).map((node) => node.target.join(" ")),
+          }));
+        });
+
+        assert.deepEqual(
+          violations,
+          [],
+          `${viewport.name} ${route} has no WCAG A/AA violations`,
+        );
+      }
+    }
   } finally {
     await context.close();
   }
