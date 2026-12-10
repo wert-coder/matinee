@@ -3,7 +3,7 @@
 Film discovery that learns from what you love.
 
 Love one film and Matinee builds a current, personal feed: real posters, a plain-language
-reason for every pick, and where to stream it. No quiz, no chatbot, no five-film gate.
+reason for every personal pick, and where to stream it. No quiz, no chatbot, no five-film gate.
 
 **Live:** [matinee.wert-coder.workers.dev](https://matinee.wert-coder.workers.dev)
 
@@ -15,11 +15,12 @@ reason for every pick, and where to stream it. No quiz, no chatbot, no five-film
   give the feed a direction; every tap after that sharpens it. If no candidate clears the
   evidence bar, Matinee says so instead of forcing a genre-only match.
 - **Responds visibly.** Love, “Not for me,” and the watchlist all change the next feed. The
-  reason under a pick names the actual signal it shares with a film you loved.
+  reason under a personal pick names the actual signal it shares with a film you loved.
 - **Uses a current catalogue.** Recommendations come from TMDB, not a frozen research dataset.
   The bundled catalogue currently holds 1,808 released films, including recent releases.
-- **Shows the whole decision.** Every film page has a match score, shared signals, cast and crew,
-  trailer, and streaming options for eight regions.
+- **Shows the whole decision.** Film pages show the match score and shared signals when there is
+  enough evidence, plus cast and crew, a trailer when one exists, and streaming options for eight
+  regions.
 - **Keeps accounts optional.** Guests stay in `localStorage`. An email/password account syncs
   ratings and the watchlist through Cloudflare D1.
 
