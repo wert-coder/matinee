@@ -52,7 +52,7 @@ jobs:
           if [ -n "$TMDB_TOKEN" ]; then
             printf '%s' "$TMDB_TOKEN" | npx wrangler secret put TMDB_TOKEN -c worker/wrangler.jsonc
           else
-            echo "TMDB_TOKEN is not configured; live TMDB fallback will be disabled."
+            echo "TMDB_TOKEN is not configured; leaving any existing Worker secret unchanged."
           fi
 
       - name: Deploy Worker

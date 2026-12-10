@@ -3,7 +3,8 @@
 Film discovery that learns from what you love.
 
 Love one film and Matinee builds a current, personal feed: real posters, a plain-language
-reason for every personal pick, and where to stream it. No quiz, no chatbot, no five-film gate.
+reason for every personal pick, and streaming options where they exist. No quiz, no chatbot, no
+five-film gate.
 
 **Live:** [matinee.wert-coder.workers.dev](https://matinee.wert-coder.workers.dev)
 
@@ -19,8 +20,8 @@ reason for every personal pick, and where to stream it. No quiz, no chatbot, no 
 - **Uses a current catalogue.** Recommendations come from TMDB, not a frozen research dataset.
   The bundled catalogue currently holds 1,808 released films, including recent releases.
 - **Shows the whole decision.** Film pages show the match score and shared signals when there is
-  enough evidence, plus cast and crew, a trailer when one exists, and streaming options for eight
-  regions.
+  enough evidence, plus cast and crew, a trailer when one exists, and streaming options for the
+  region you select (eight regions are supported).
 - **Keeps accounts optional.** Guests stay in `localStorage`. An email/password account syncs
   ratings and the watchlist through Cloudflare D1.
 
@@ -33,15 +34,17 @@ Matinee is a content-based recommender with a legible scoring path.
 1. **A film becomes weighted signals.** Genres, keywords, director, principal cast, decade,
    language, and runtime bucket. Keywords are weighted by rarity, so “slow-burn neo-noir” carries
    more evidence than “drama.”
-2. **Each loved film becomes a seed.** Matinee compares every candidate against each seed and
-   keeps the strongest shared evidence. A pick needs a real anchor: the same director, a shared
-   lead or top-billed cast member, two or more specific keywords plus a shared genre, a rare
-   keyword plus genre and shared non-English language, or multiple top-cast names. Supporting-cast
-   matches and genre-only matches never qualify.
-3. **Candidates are ranked, then rows are built.** The score blends evidence strength, rating
-   quality, freshness, streaming availability, popularity, and confidence. “More like …” rows
-   follow one loved film; general rows require enough evidence and an established audience.
-   Director, actor, and franchise caps are hard limits, even when a row is short.
+2. **Each loved film becomes a seed.** Matinee compares every candidate against each seed,
+   anchors it to the strongest shared evidence, and blends in smaller contributions from the next
+   two. A pick needs a real anchor: the same director, a shared lead or top-billed cast member, two
+   or more specific keywords plus a shared genre, a rare keyword plus genre and shared non-English
+   language, or multiple top-cast names. Supporting-cast matches and genre-only matches never
+   qualify.
+3. **Candidates are ranked, then rows are built.** The score blends anchored evidence (after an
+   aversion penalty for passed-film signals), rating quality, freshness, streaming availability,
+   popularity, era, and confidence. “More like …” rows follow one loved film; general rows require
+   enough evidence and an established audience. Director, actor, and franchise caps are hard
+   limits, even when a row is short.
 4. **Reasons are generated from the winning evidence.** A director, a shared lead or top-billed
    actor, a pair of specific keywords, or a rare keyword within a shared language and genre. If
    the evidence is too thin, the app says so and shows at most two clearly labelled editorial
@@ -88,27 +91,29 @@ refreshes. Guest ratings, browsing, and recommendations work without it.
 ```bash
 npm run check       # typecheck the web app and Worker
 npm run build       # typecheck and build to dist/
-npm test            # recommender invariants and API tests (build first)
+npm test            # recommender, surprise, format, and API tests (build first)
 npm run test:ui     # Playwright browser smoke test (build first)
 npm run db:local    # apply worker/schema.sql to local D1
 npm run screens     # regenerate docs screenshots (run the app first)
-npm run catalogue   # rebuild web/public/data/catalogue.json from TMDB
+npm run catalogue   # rebuild catalogue.json and catalogue.meta.json from TMDB
 ```
 
-The API and UI suites start their own Worker on a free port with an isolated D1 database, so
-they never touch your development data. CI installs Chromium and runs all three suites before a
-deploy.
+Run `npx playwright install chromium` once before the browser tests or screenshots. The API and
+UI suites start their own Worker on a free port with an isolated D1 database, so they never touch
+your development data. CI installs Chromium and runs the typecheck plus both test commands before
+a deploy.
 
 ## The catalogue
 
 `scripts/fetch_tmdb.py` collects weekly trends, popular and top-rated pages, now-playing and
 upcoming releases, and a broad discover sweep. For each film it pulls details, credits, keywords,
 trailer, and watch providers for US, GB, CA, AU, IN, DE, FR, JP. The output is a compact static
-JSON file used by the Worker and the web client. The last build produced 1,808 films with zero
-errors at about 2.4 MB.
+catalogue plus a metadata file used by the Worker and the web client. The last build produced
+1,808 films with zero errors at about 2.4 MB.
 
-The app does not need TMDB at runtime for the bundled catalogue. Live TMDB is used as a fallback
-for search results and film pages outside the catalogue.
+The app does not need the TMDB API at runtime for the bundled catalogue. Live TMDB is used as a
+fallback for search results and film pages outside the catalogue. Posters and provider logos still
+load from TMDB's image CDN, with generated fallbacks when an image cannot be loaded.
 
 Refresh it with:
 
@@ -122,11 +127,11 @@ Streaming availability changes often; rebuild the catalogue when “where to wat
 ## Accounts and data
 
 Guest state lives under `matinee.v2` in `localStorage`. Creating an account merges the guest
-ratings and watchlist into D1, then restores them with a signed session cookie. Passwords are
-hashed with versioned PBKDF2-SHA256 at 100,000 iterations — the production Workers Web Crypto
-ceiling — and a per-user salt; hashes from older builds are upgraded on the next successful
-sign-in. Login, signup, and account deletion are rate limited per client address. Signing out
-clears account-owned taste from the browser.
+ratings and watchlist into D1, then restores them with an opaque session cookie: a random token
+whose SHA-256 hash is stored in D1. Passwords are hashed with versioned PBKDF2-SHA256 at 100,000
+iterations — the production Workers Web Crypto ceiling — and a per-user salt; hashes from older
+builds are upgraded on the next successful sign-in. Login, signup, and account deletion are rate
+limited per client address. Signing out clears account-owned taste from the browser.
 
 The account dialog can download a JSON export of ratings and watchlist, or permanently delete
 the account after confirming the password. There is no email verification, analytics, or
@@ -141,28 +146,33 @@ npm run db:remote   # production D1
 
 ## Deploying
 
-The Worker and static assets deploy together.
+The Worker and static assets deploy together. Pushes to `main` deploy automatically through
+GitHub Actions; the manual sequence below is for the first setup or a local deploy.
 
 ```bash
 npx wrangler login
+npx wrangler d1 create matinee-db    # first deploy only
 npm run db:remote
 
 npx wrangler secret put TMDB_TOKEN -c worker/wrangler.jsonc
 npm run deploy
 ```
 
-If you create a new D1 database, update `database_id` in `worker/wrangler.jsonc` first.
+A fresh clone must copy the new database's `database_id` into `worker/wrangler.jsonc` before the
+schema or deploy steps. If you rename the database, also update `database_name` and the
+`matinee-db` reference in `.github/workflows/deploy.yml`.
 
-The GitHub Actions workflow runs typecheck, build, recommender/API tests, and the Playwright smoke
-test, applies the idempotent D1 schema, syncs an optional TMDB token, then deploys with Wrangler.
-Add these repository secrets to enable it:
+The GitHub Actions workflow runs typecheck, build, the unit/API suites, and the Playwright smoke
+test, applies the idempotent D1 schema, syncs the TMDB token, then deploys with Wrangler. Add
+these repository secrets to enable it:
 
 - `CLOUDFLARE_API_TOKEN`
 - `CLOUDFLARE_ACCOUNT_ID`
 - `TMDB_TOKEN` (optional, enables live TMDB fallback)
 
 Without the Cloudflare secrets the workflow still runs the checks and tests, then skips
-deployment.
+deployment. If `TMDB_TOKEN` is absent, the deploy skips the secret update; an existing Worker
+token is left unchanged.
 
 ## Project layout
 
