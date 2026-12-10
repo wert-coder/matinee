@@ -865,7 +865,13 @@ export class Recommender {
         candidate.film.director === seed.feature.film.director,
     );
 
-    const cast: string[] = [];
+    const castMatches: {
+      name: string;
+      weight: number;
+      lead: boolean;
+      top: boolean;
+      position: number;
+    }[] = [];
     let castWeight = 0;
     let castLead = false;
     let topCast = 0;
@@ -874,18 +880,35 @@ export class Recommender {
       const seedPosition = seed.castIndex.get(name);
       if (seedPosition === undefined) continue;
 
-      cast.push(name);
-      if (seedPosition < 2 && position < 2) {
+      const lead = seedPosition < 2 && position < 2;
+      const top = seedPosition < 3 && position < 3;
+      let weight = 0.03;
+      if (lead) {
         castWeight += 0.16;
         castLead = true;
+        weight = 0.16;
       } else if (seedPosition < 3 || position < 3) {
         castWeight += 0.08;
+        weight = 0.08;
       } else {
         castWeight += 0.03;
       }
-      if (seedPosition < 3 && position < 3) topCast += 1;
+      if (top) topCast += 1;
+      castMatches.push({ name, weight, lead, top, position });
     }
     castWeight = Math.min(0.24, castWeight);
+
+    // Candidate billing order is not evidence strength. Put the people who
+    // actually anchor the match first so reasons and signals never credit a
+    // supporting cast member for a lead-actor match.
+    castMatches.sort(
+      (a, b) =>
+        Number(b.lead) - Number(a.lead) ||
+        Number(b.top) - Number(a.top) ||
+        b.weight - a.weight ||
+        a.position - b.position,
+    );
+    const cast = castMatches.map((match) => match.name);
 
     const keywords: { name: string; weight: number }[] = [];
     for (const keyword of candidate.keywords) {

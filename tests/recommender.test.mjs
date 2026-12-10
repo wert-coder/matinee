@@ -187,6 +187,43 @@ for (const scenario of scenarios) {
   });
 }
 
+test("cast reasons name the actor who actually anchors the match", () => {
+  for (const title of ["Avengers: Age of Ultron", "The Godfather Part II"]) {
+    const seed = film(title);
+    const out = recommender.recommend([seed], [], [], "US");
+    let checked = 0;
+
+    for (const row of out.rows) {
+      for (const pick of row.picks) {
+        if (pick.match <= 0 || !pick.because) continue;
+        const credited = /^(.+) again,/.exec(pick.because.reason);
+        if (!credited) continue;
+
+        const target = catalogue.films.find((entry) => entry.id === pick.id);
+        assert.ok(target, `${title}: pick ${pick.id} resolves to a catalogue film`);
+        const names = credited[1].split(" and ");
+        for (const name of names) {
+          assert.ok(
+            seed.cast.slice(0, 3).includes(name),
+            `${title}: ${target.title} credits ${name}, who is outside the seed's top billing`,
+          );
+          assert.ok(
+            target.cast.slice(0, 3).includes(name),
+            `${title}: ${target.title} credits ${name}, who is outside its own top billing`,
+          );
+        }
+        assert.ok(
+          pick.signals.some((signal) => names.includes(signal)),
+          `${title}: ${target.title} names one of its credited actors in signals`,
+        );
+        checked += 1;
+      }
+    }
+
+    assert.ok(checked > 0, `${title}: at least one cast-anchored pick was checked`);
+  }
+});
+
 test("similar picks are anchored and never generic", () => {
   const seed = film("Parasite");
   const out = recommender.similar(seed, 12);
