@@ -12,6 +12,8 @@ export function useRecommendations() {
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const first = useRef(true);
+  const ownerKey = taste.ownerId ?? "guest";
+  const ownerRef = useRef(ownerKey);
 
   const ratingKey = useMemo(
     () =>
@@ -28,6 +30,17 @@ export function useRecommendations() {
   );
 
   useEffect(() => {
+    const identityChanged = ownerRef.current !== ownerKey;
+    ownerRef.current = ownerKey;
+    if (identityChanged) {
+      // Never let one account's feed stand in for another account (or a guest)
+      // while the replacement request is in flight.
+      setData(null);
+      setLoading(true);
+      setRefreshing(false);
+      first.current = true;
+    }
+
     const controller = new AbortController();
     const delay = first.current ? 0 : 220;
     if (!first.current) setRefreshing(true);
@@ -59,7 +72,7 @@ export function useRecommendations() {
     };
     // The keys are the actual dependencies; the snapshot object changes on every save.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ratingKey, watchlistKey, taste.region, nonce]);
+  }, [ratingKey, watchlistKey, taste.region, ownerKey, nonce]);
 
   return {
     data,
@@ -70,110 +83,125 @@ export function useRecommendations() {
   };
 }
 
+interface FilmFailure {
+  id: number;
+  message: string;
+}
+
 export function useFilmData(id: number) {
   const { catalogue, byId } = useCatalogue();
-  const [remote, setRemote] = useState<FilmResponse | null>(null);
-  const [loading, setLoading] = useState(!byId.has(id));
-  const [error, setError] = useState<string | null>(null);
+  const [remote, setRemote] = useState<{ id: number; response: FilmResponse } | null>(null);
+  const [failure, setFailure] = useState<FilmFailure | null>(null);
 
   useEffect(() => {
     if (byId.has(id)) {
-      setLoading(false);
-      setError(null);
       setRemote(null);
+      setFailure(null);
       return;
     }
     const controller = new AbortController();
-    setLoading(true);
-    setError(null);
+    setFailure(null);
     api
       .film(id, controller.signal)
       .then((response) => {
-        if (!controller.signal.aborted) setRemote(response);
+        if (!controller.signal.aborted) setRemote({ id, response });
       })
       .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
-        setError(reason instanceof Error ? reason.message : "We couldn't load this film.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        setFailure({
+          id,
+          message: reason instanceof Error ? reason.message : "We couldn't load this film.",
+        });
       });
     return () => controller.abort();
   }, [id, byId]);
 
-  const film = byId.get(id) ?? remote?.film ?? null;
-  const providers = remote?.providers ?? catalogue?.providers ?? {};
+  // Key the result to the current id so a previous film can never render under
+  // a new URL while its request is still in flight (or after it fails).
+  const current = remote?.id === id ? remote.response : null;
+  const error = failure?.id === id ? failure.message : null;
+  const film = byId.get(id) ?? current?.film ?? null;
+  const providers = current?.providers ?? catalogue?.providers ?? {};
+  const loading = !film && !error;
   return { film, providers, loading, error, catalogueLoading: !catalogue && loading };
 }
 
 export function useSimilar(film: Film | null) {
-  const [picks, setPicks] = useState<Pick[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<{ id: number; picks: Pick[] } | null>(null);
+  const [failure, setFailure] = useState<FilmFailure | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!film) {
-      setPicks([]);
-      setError(null);
+      setResult(null);
+      setFailure(null);
       return;
     }
+    const id = film.id;
     const controller = new AbortController();
-    setLoading(true);
-    setError(null);
+    setResult(null);
+    setFailure(null);
     api
       .similar(film, controller.signal)
       .then((response) => {
-        if (!controller.signal.aborted) setPicks(response.picks);
+        if (!controller.signal.aborted) setResult({ id, picks: response.picks });
       })
       .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
-        setError(reason instanceof Error ? reason.message : "Similar films are unavailable.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        setFailure({
+          id,
+          message: reason instanceof Error ? reason.message : "Similar films are unavailable.",
+        });
       });
     return () => controller.abort();
   }, [film, attempt]);
 
-  return { picks, loading, error, reload: () => setAttempt((value) => value + 1) };
+  const current = film && result?.id === film.id ? result : null;
+  const error = film && failure?.id === film.id ? failure.message : null;
+  const loading = Boolean(film) && !current && !error;
+  return { picks: current?.picks ?? [], loading, error, reload: () => setAttempt((value) => value + 1) };
 }
 
 export function useExplain(film: Film | null) {
   const taste = useTaste();
-  const [data, setData] = useState<ExplainResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<{ key: string; data: ExplainResponse } | null>(null);
+  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   const likes = useMemo(() => likedFilms(taste), [taste]);
   const passes = useMemo(() => passedFilms(taste), [taste]);
+  const queryKey =
+    film && likes.length
+      ? `${film.id}:${likes.map((entry) => entry.id).join(",")}:${passes.map((entry) => entry.id).join(",")}`
+      : null;
 
   useEffect(() => {
-    if (!film || !likes.length) {
-      setData(null);
-      setError(null);
-      setLoading(false);
+    if (!film || !queryKey) {
+      setResult(null);
+      setFailure(null);
       return;
     }
+    const key = queryKey;
     const controller = new AbortController();
-    setLoading(true);
-    setError(null);
+    setResult(null);
+    setFailure(null);
     api
       .explain(film, likes, passes, controller.signal)
       .then((response) => {
-        if (!controller.signal.aborted) setData(response);
+        if (!controller.signal.aborted) setResult({ key, data: response });
       })
       .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
-        setData(null);
-        setError(reason instanceof Error ? reason.message : "Couldn't read the threads between this film and your taste.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        setFailure({
+          key,
+          message: reason instanceof Error ? reason.message : "Couldn't read the threads between this film and your taste.",
+        });
       });
     return () => controller.abort();
-  }, [film, likes, passes, attempt]);
+  }, [film, likes, passes, queryKey, attempt]);
 
-  return { data, loading, error, reload: () => setAttempt((value) => value + 1) };
+  const current = queryKey && result?.key === queryKey ? result.data : null;
+  const error = queryKey && failure?.key === queryKey ? failure.message : null;
+  const loading = Boolean(queryKey) && !current && !error;
+  return { data: current, loading, error, reload: () => setAttempt((value) => value + 1) };
 }

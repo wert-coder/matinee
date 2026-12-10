@@ -43,8 +43,14 @@ export function Film({ id }: { id: number }) {
   const [trailerOpen, setTrailerOpen] = useState(false);
 
   useEffect(() => {
-    if (film) document.title = `${film.title} (${year(film)}) — Matinee`;
-  }, [film]);
+    // A route change can leave this component mounted while the next film loads
+    // or fails; never let the previous film's title stand in for the new page.
+    document.title = film
+      ? `${film.title} (${year(film)}) — Matinee`
+      : error
+        ? "Film not found — Matinee"
+        : "Matinee — Find your next favorite film";
+  }, [film, error]);
 
   if (loading && !film) {
     return <FilmSkeleton />;
