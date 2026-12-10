@@ -12,10 +12,57 @@ const catalogue = JSON.parse(
   await readFile(new URL("../web/public/data/catalogue.json", import.meta.url), "utf8"),
 );
 const parasite = catalogue.films.find((film) => film.title === "Parasite");
+const interstellar = catalogue.films.find((film) => film.title === "Interstellar");
 assert.ok(parasite, "the catalogue contains Parasite");
+assert.ok(interstellar, "the catalogue contains Interstellar");
 
 let server;
 let browser;
+
+function accountContext(stamp) {
+  return browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+    // Keep this run's auth rate-limit bucket separate from other local suites.
+    extraHTTPHeaders: { "cf-connecting-ip": `192.0.2.${(stamp % 200) + 1}` },
+  });
+}
+
+async function createAccount(page, email, password) {
+  const recent = [];
+  const onRequest = (request) => {
+    const path = new URL(request.url()).pathname;
+    if (!path.startsWith("/api/")) return;
+    recent.push(`${request.method()} ${path}`);
+    if (recent.length > 50) recent.shift();
+  };
+  const onFailed = (request) => {
+    const path = new URL(request.url()).pathname;
+    if (!path.startsWith("/api/")) return;
+    recent.push(`FAILED ${request.method()} ${path}: ${request.failure()?.errorText ?? "unknown"}`);
+  };
+  page.on("request", onRequest);
+  page.on("requestfailed", onFailed);
+  await page.locator(".account-trigger").click();
+  const dialog = page.getByRole("dialog", { name: "Save your taste" });
+  await dialog.getByLabel("Email").fill(email);
+  await dialog.getByLabel("Password").fill(password);
+  await dialog.getByRole("button", { name: "Create account" }).click();
+  try {
+    await dialog.waitFor({ state: "detached", timeout: 30_000 });
+  } catch (error) {
+    const message = (await dialog.locator(".form-error").allTextContents().catch(() => [])).join(" | ");
+    const text = await dialog.innerText().catch(() => "");
+    throw new Error(
+      `Account creation did not finish: ${message || "the dialog stayed open."}\nDialog: ${text.slice(0, 500)}\nRecent API requests: ${recent.join(", ")}`,
+      { cause: error },
+    );
+  } finally {
+    page.off("request", onRequest);
+    page.off("requestfailed", onFailed);
+  }
+  await page.getByRole("button", { name: / Synced/ }).waitFor({ timeout: 15_000 });
+}
 
 before(async () => {
   server = await startServer();
@@ -25,6 +72,7 @@ before(async () => {
 after(async () => {
   await browser?.close();
   await server?.stop();
+  if (process.env.MATINEE_TEST_LOGS) console.error(`\n--- Worker log ---\n${server?.logs() ?? ""}`);
 });
 
 test("guest discovery, search, and account session flow", async () => {
@@ -558,6 +606,378 @@ test("film detail never shows a previous film's data", async () => {
       "a failed film request does not keep the previous film's title",
     );
   } finally {
+    await context.close();
+  }
+});
+
+test("the account dialog does not steal focus after it opens", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+
+  try {
+    await page.goto(`${server.base}/`, { waitUntil: "domcontentloaded" });
+    await page.locator(".wordmark").first().waitFor({ timeout: 15_000 });
+    const result = await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          document.querySelector(".account-trigger").click();
+          // Focus the password field as soon as the portal exists, then wait past
+          // any delayed initial-focus work that could pull focus back to email.
+          window.setTimeout(() => {
+            const password = document.querySelector('.account-modal input[type="password"]');
+            password.focus();
+            window.setTimeout(
+              () => resolve({ focused: document.activeElement === password }),
+              150,
+            );
+          }, 0);
+        }),
+    );
+    assert.equal(result.focused, true, "the dialog does not steal focus after it opens");
+  } finally {
+    await context.close();
+  }
+});
+
+test("a cached account stays account-owned when the session check fails", async () => {
+  const stamp = Date.now();
+  const email = `ui-cached-${stamp}@example.com`;
+  const password = "matinee-ui-password";
+  const context = await accountContext(stamp);
+  const page = await context.newPage();
+
+  try {
+    await page.goto(`${server.base}/film/${parasite.id}`, { waitUntil: "domcontentloaded" });
+    await page.locator("#film-title").waitFor({ timeout: 15_000 });
+    await page.getByRole("button", { name: "Love this film", exact: true }).click();
+    await createAccount(page, email, password);
+
+    await page.route("**/api/auth/me", (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Service unavailable" }),
+      }),
+    );
+    const failedCheck = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/auth/me",
+    );
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await failedCheck;
+
+    const label = await page.locator(".account-trigger").getAttribute("aria-label");
+    assert.match(label ?? "", new RegExp(email.split("@")[0]));
+    assert.doesNotMatch(label ?? "", /Guest/, "cached account data is not relabelled as guest");
+
+    // Edits made before the next successful verification must still be queued.
+    await page.goto(`${server.base}/film/${interstellar.id}`, { waitUntil: "domcontentloaded" });
+    await page.locator("#film-title").waitFor({ timeout: 15_000 });
+    await page.getByRole("button", { name: "Love this film", exact: true }).click();
+    const queued = await page.evaluate(
+      () => JSON.parse(localStorage.getItem("matinee.v2") ?? "{}").outbox?.length ?? 0,
+    );
+    assert.ok(queued > 0, "an edit made while the account is unverified is queued");
+  } finally {
+    await context.close();
+  }
+});
+
+test("a failed sign-out keeps the account signed in", async () => {
+  const stamp = Date.now();
+  const email = `ui-logout-${stamp}@example.com`;
+  const password = "matinee-ui-password";
+  const context = await accountContext(stamp);
+  const page = await context.newPage();
+
+  try {
+    await page.goto(`${server.base}/`, { waitUntil: "domcontentloaded" });
+    await createAccount(page, email, password);
+
+    await page.route("**/api/auth/logout", (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Service unavailable" }),
+      }),
+    );
+    await page.locator(".account-trigger").click();
+    const dialog = page.getByRole("dialog", { name: "Your account" });
+    await dialog.getByRole("button", { name: "Sign out" }).click();
+    await dialog.getByText("Service unavailable").waitFor({ timeout: 10_000 });
+
+    const label = await page.locator(".account-trigger").getAttribute("aria-label");
+    assert.match(label ?? "", new RegExp(email.split("@")[0]));
+    assert.doesNotMatch(label ?? "", /Guest/, "a failed logout does not clear the account UI");
+
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: new RegExp(email.split("@")[0]) }).waitFor({
+      timeout: 15_000,
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+test("a delayed session check cannot overwrite a newer account", async () => {
+  const stamp = Date.now();
+  const email = `ui-race-${stamp}@example.com`;
+  const password = "matinee-ui-password";
+  const context = await accountContext(stamp);
+  const page = await context.newPage();
+  let releaseCheck;
+  const checkGate = new Promise((resolve) => {
+    releaseCheck = resolve;
+  });
+
+  await page.route("**/api/auth/me", async (route) => {
+    await checkGate;
+    try {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ user: null, ratings: [], watchlist: [] }),
+      });
+    } catch {
+      // The app may have aborted this request after the newer sign-up.
+    }
+  });
+
+  try {
+    await page.goto(`${server.base}/`, { waitUntil: "domcontentloaded" });
+    await page.locator(".wordmark").first().waitFor({ timeout: 15_000 });
+    await createAccount(page, email, password);
+
+    releaseCheck();
+    await page.waitForTimeout(500);
+    const label = await page.locator(".account-trigger").getAttribute("aria-label");
+    assert.match(label ?? "", new RegExp(email.split("@")[0]));
+    assert.doesNotMatch(label ?? "", /Guest/, "the delayed guest response did not clear the new account");
+  } finally {
+    releaseCheck();
+    await context.close();
+  }
+});
+
+test("an expired session keeps queued changes for the same account", async () => {
+  const stamp = Date.now();
+  const email = `ui-expired-${stamp}@example.com`;
+  const password = "matinee-ui-password";
+  const context = await accountContext(stamp);
+  const page = await context.newPage();
+
+  try {
+    await page.goto(`${server.base}/`, { waitUntil: "domcontentloaded" });
+    await createAccount(page, email, password);
+
+    await page.route("**/api/ratings/*", (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      return route.fulfill({
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Sign in again to sync your ratings." }),
+      });
+    });
+    await page.goto(`${server.base}/film/${interstellar.id}`, { waitUntil: "domcontentloaded" });
+    await page.locator("#film-title").waitFor({ timeout: 15_000 });
+    await page.getByRole("button", { name: "Love this film", exact: true }).click();
+    await page.locator(".account-trigger").filter({ hasText: "Sign in again" }).waitFor({
+      timeout: 15_000,
+    });
+
+    const before = await page.evaluate(
+      () => JSON.parse(localStorage.getItem("matinee.v2") ?? "{}").outbox?.length ?? 0,
+    );
+    assert.ok(before > 0, "the rejected change is still queued");
+
+    await page.route("**/api/auth/me", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ user: null, ratings: [], watchlist: [] }),
+      }),
+    );
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator(".account-trigger").filter({ hasText: "Sign in again" }).waitFor({
+      timeout: 15_000,
+    });
+    const after = await page.evaluate(
+      () => JSON.parse(localStorage.getItem("matinee.v2") ?? "{}").outbox?.length ?? 0,
+    );
+    assert.ok(after > 0, "a reload does not discard changes from an expired session");
+
+    await page.unroute("**/api/auth/me");
+    await page.unroute("**/api/ratings/*");
+    await page.locator(".account-trigger").click();
+    const dialog = page.getByRole("dialog", { name: "Sign in again" });
+    await dialog.getByLabel("Email").fill(email);
+    await dialog.getByLabel("Password").fill(password);
+    await dialog.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByRole("button", { name: / Synced/ }).waitFor({ timeout: 30_000 });
+
+    await page.goto(`${server.base}/film/${interstellar.id}`, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Loved", exact: true }).waitFor({ timeout: 15_000 });
+  } finally {
+    await context.close();
+  }
+});
+
+test("watchlist changes do not refetch the film explanation", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+  let explainRequests = 0;
+  const isInterstellarExplain = (request) => {
+    if (new URL(request.url()).pathname !== "/api/explain") return false;
+    try {
+      return JSON.parse(request.postData() ?? "{}").film?.id === interstellar.id;
+    } catch {
+      return false;
+    }
+  };
+
+  try {
+    await page.goto(`${server.base}/film/${parasite.id}`, { waitUntil: "domcontentloaded" });
+    await page.locator("#film-title").waitFor({ timeout: 15_000 });
+    await page.getByRole("button", { name: "Love this film", exact: true }).click();
+    await page.getByRole("button", { name: "Loved", exact: true }).waitFor();
+
+    // Count only the current film's query so a late response from the previous
+    // page cannot be mistaken for a refetch caused by the watchlist change.
+    page.on("request", (request) => {
+      if (isInterstellarExplain(request)) explainRequests += 1;
+    });
+    const explained = page.waitForResponse(
+      (response) => isInterstellarExplain(response.request()),
+    );
+    await page.goto(`${server.base}/film/${interstellar.id}`, { waitUntil: "domcontentloaded" });
+    await page.getByRole("heading", { name: interstellar.title }).waitFor({ timeout: 15_000 });
+    await explained;
+    // The cold catalogue can replace the remote film object after the first query.
+    // Give any such duplicate a chance to appear before taking the baseline.
+    await page.waitForTimeout(300);
+    assert.equal(explainRequests, 1, "a cold film page explains itself once");
+    explainRequests = 0;
+
+    await page.getByRole("button", { name: "Watchlist", exact: true }).click();
+    await page.waitForTimeout(600);
+    assert.equal(
+      explainRequests,
+      0,
+      "saving a film does not rerun the explanation query",
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+test("a film route change closes the previous film's trailer", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+
+  try {
+    await page.goto(`${server.base}/film/${parasite.id}`, { waitUntil: "domcontentloaded" });
+    await page.locator("#film-title").waitFor({ timeout: 15_000 });
+    await page.getByRole("button", { name: "Trailer", exact: true }).click();
+    await page.getByRole("dialog", { name: `${parasite.title} trailer` }).waitFor({
+      timeout: 10_000,
+    });
+
+    await page.evaluate((id) => {
+      window.history.pushState({}, "", `/film/${id}`);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, interstellar.id);
+    await page.getByRole("heading", { name: interstellar.title }).waitFor({ timeout: 15_000 });
+    assert.equal(
+      await page.locator(".trailer-modal").count(),
+      0,
+      "the previous film's trailer does not follow the route change",
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+test("browse retries a failed catalogue load", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+  let failed = false;
+
+  await page.route("**/data/catalogue.json", (route) => {
+    if (failed) return route.continue();
+    failed = true;
+    return route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "Catalogue unavailable" }),
+    });
+  });
+
+  try {
+    await page.goto(`${server.base}/browse`, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Try again" }).click({ timeout: 15_000 });
+    await page.locator(".film-card").first().waitFor({ timeout: 15_000 });
+  } finally {
+    await context.close();
+  }
+});
+
+test("search never opens a previous query's result", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+
+  try {
+    await page.goto(`${server.base}/`, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Search ⌘K for films" }).click();
+    const input = page.getByRole("combobox", { name: "Search for a film" });
+    await input.fill("parasite");
+    await page.locator(".palette__result").first().waitFor({ timeout: 15_000 });
+
+    await input.fill("interstellar");
+    await page.waitForTimeout(50);
+    await input.press("Enter");
+    await page.waitForTimeout(300);
+    assert.equal(
+      new URL(page.url()).pathname,
+      "/",
+      "Enter during the new debounce cannot open the previous query's film",
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+test("network failures use the app's offline message", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+
+  try {
+    await page.goto(`${server.base}/`, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Search ⌘K for films" }).click();
+    await context.setOffline(true);
+    await page.getByRole("combobox", { name: "Search for a film" }).fill("parasite");
+    await page.locator(".palette__empty", { hasText: "You're offline." }).waitFor({
+      timeout: 15_000,
+    });
+  } finally {
+    await context.setOffline(false);
     await context.close();
   }
 });

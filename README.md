@@ -131,7 +131,13 @@ ratings and watchlist into D1, then restores them with an opaque session cookie:
 whose SHA-256 hash is stored in D1. Passwords are hashed with versioned PBKDF2-SHA256 at 100,000
 iterations — the production Workers Web Crypto ceiling — and a per-user salt; hashes from older
 builds are upgraded on the next successful sign-in. Login, signup, and account deletion are rate
-limited per client address. Signing out clears account-owned taste from the browser.
+limited per client address. Signing out clears account-owned taste from the browser; if the
+sign-out request fails, the account stays signed in rather than showing a guest profile over a
+live session.
+
+Unsent rating and watchlist changes are queued in `matinee.v2`. If a session expires before they
+sync, Matinee keeps those changes on the device and asks you to sign back in to the same account
+to replay them. Signing out, or choosing the discard option after expiry, removes them.
 
 The account dialog can download a JSON export of ratings and watchlist, or permanently delete
 the account after confirming the password. There is no email verification, analytics, or

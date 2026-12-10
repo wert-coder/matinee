@@ -63,11 +63,12 @@ export function useDialogFocus(
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     lockBackground();
 
-    const timer = window.setTimeout(() => {
-      const container = containerRef.current;
-      const target = initialFocusRef?.current ?? focusable(container)[0] ?? container;
-      target?.focus({ preventScroll: true });
-    }, 30);
+    // The portal content is committed before this effect runs, so focus it now.
+    // A deferred focus can steal focus back from a field the user has already
+    // started typing in (for example, the password field of the account form).
+    const container = containerRef.current;
+    const target = initialFocusRef?.current ?? focusable(container)[0] ?? container;
+    target?.focus({ preventScroll: true });
 
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") {
@@ -103,7 +104,6 @@ export function useDialogFocus(
 
     document.addEventListener("keydown", onKey, true);
     return () => {
-      window.clearTimeout(timer);
       document.removeEventListener("keydown", onKey, true);
       unlockBackground();
       returnFocus.current?.focus({ preventScroll: true });

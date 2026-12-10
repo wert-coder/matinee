@@ -18,7 +18,7 @@ function readSort(value: string | null): Sort {
 }
 
 export function Browse() {
-  const { catalogue, error } = useCatalogue();
+  const { catalogue, error, retry } = useCatalogue();
   const taste = useTaste();
   const { search } = useLocation();
   const params = new URLSearchParams(search);
@@ -113,7 +113,7 @@ export function Browse() {
     ? "No films match these filters"
     : surpriseCandidates.length
       ? "Pick a film from these results"
-      : "You've already rated every film in these results";
+      : "You've already rated or saved every film in these results";
 
   useEffect(() => {
     setVisible(PAGE);
@@ -150,7 +150,16 @@ export function Browse() {
   if (error) {
     return (
       <div className="container page">
-        <EmptyState eyebrow="Offline" title="The catalogue didn't load." body={error} />
+        <EmptyState
+          eyebrow="Offline"
+          title="The catalogue didn't load."
+          body={error}
+          action={
+            <button type="button" className="btn btn--primary" onClick={retry}>
+              Try again
+            </button>
+          }
+        />
       </div>
     );
   }

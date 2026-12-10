@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { api, ApiError } from "./api";
-import type { Film, GuestPayload, RatingValue, ServerState, User } from "./types";
+import type { AuthResponse, Film, GuestPayload, RatingValue, ServerState, User } from "./types";
 import { toast } from "./toast";
 
 const STORAGE_KEY = "matinee.v2";
@@ -29,6 +29,7 @@ export interface TasteSnapshot {
   ready: boolean;
   user: User | null;
   ownerId: string | null;
+  authExpired: boolean;
   ratings: Record<number, RatingValue>;
   films: Record<number, Film>;
   watchlist: number[];
@@ -40,6 +41,7 @@ export interface TasteSnapshot {
 
 interface Persisted {
   ownerId: string | null;
+  user: User | null;
   ratings: Record<number, RatingValue>;
   watchlist: number[];
   films: Record<number, Film>;
@@ -52,6 +54,7 @@ function emptyState(): TasteSnapshot {
     ready: false,
     user: null,
     ownerId: null,
+    authExpired: false,
     ratings: {},
     films: {},
     watchlist: [],
@@ -171,9 +174,20 @@ function readState(): TasteSnapshot {
       }
     }
 
+    const ownerId = typeof parsed.ownerId === "string" ? parsed.ownerId : null;
+    const cachedUser = parsed.user as Partial<User> | null | undefined;
+    const user =
+      cachedUser &&
+      typeof cachedUser.id === "string" &&
+      typeof cachedUser.email === "string" &&
+      cachedUser.id === ownerId
+        ? { id: cachedUser.id, email: cachedUser.email }
+        : null;
+
     return {
       ...emptyState(),
-      ownerId: typeof parsed.ownerId === "string" ? parsed.ownerId : null,
+      ownerId,
+      user,
       ratings,
       watchlist,
       films,
@@ -189,6 +203,7 @@ function persist(state: TasteSnapshot) {
   try {
     const payload: Persisted = {
       ownerId: state.ownerId,
+      user: state.user,
       ratings: state.ratings,
       watchlist: state.watchlist,
       films: state.films,
@@ -231,15 +246,17 @@ if (typeof window !== "undefined") {
         ...incoming,
         ready: state.ready,
         user: state.user,
+        authExpired: state.authExpired,
         saving: state.saving,
         syncError: state.syncError,
       };
     } else if (!incoming.ownerId) {
       state = { ...incoming, ready: true };
     } else {
-      // Another account signed in in another tab. Reload from the server rather than
-      // letting the previous account's cached taste stand in for the new one.
-      hydration = null;
+      // Another account signed in in another tab. Drop the previous account's cached
+      // taste immediately and reload from the server; the session cookie is shared.
+      cancelHydration();
+      commit({ ...emptyState(), ready: true, region: state.region }, false);
       void hydrate();
       return;
     }
@@ -368,14 +385,16 @@ function scheduleRetry() {
 }
 
 export async function flushOutbox(): Promise<void> {
-  if (flushing || !state.user || !state.outbox.length) return;
+  if (flushing || !state.user || state.authExpired || !state.outbox.length) return;
+  const owner = state.user.id;
   flushing = true;
   commit({ ...state, saving: true, syncError: null }, false);
   try {
-    while (state.user && state.outbox.length) {
+    while (state.user?.id === owner && !state.authExpired && state.outbox.length) {
       const operation = state.outbox[0];
       activeId = operation.id;
       await sendOperation(operation);
+      if (state.user?.id !== owner) return;
       const remaining = state.outbox.filter((entry) => entry.id !== operation.id);
       commit(
         {
@@ -390,29 +409,46 @@ export async function flushOutbox(): Promise<void> {
       failureNotified = false;
     }
   } catch (reason) {
-    activeId = null;
-    if (state.user) {
+    if (state.user?.id === owner) {
       const message = syncFailureMessage(reason);
-      commit({ ...state, saving: false, syncError: message }, true);
+      const expired = reason instanceof ApiError && reason.status === 401;
+      commit(
+        {
+          ...state,
+          saving: false,
+          syncError: message,
+          authExpired: expired || state.authExpired,
+        },
+        true,
+      );
       if (!failureNotified) {
-        toast("Saved on this device — account sync is offline.", { tone: "error" });
+        toast(
+          expired
+            ? "Session expired. Sign in again to sync your changes."
+            : "Saved on this device — account sync is offline.",
+          { tone: "error" },
+        );
         failureNotified = true;
       }
-      // A missing session cannot be fixed by retrying. Keep the change queued until
-      // the next sign-in or explicit action, and tell the truth in the UI.
-      if (!(reason instanceof ApiError && reason.status === 401)) scheduleRetry();
+      // A missing session cannot be fixed by retrying. The changes stay queued with
+      // their owner until the same account signs in again.
+      if (!expired) scheduleRetry();
     }
-    flushing = false;
     return;
+  } finally {
+    activeId = null;
+    flushing = false;
   }
-  activeId = null;
-  flushing = false;
-  if (state.user) commit({ ...state, saving: false, syncError: null }, false);
+  if (state.user?.id === owner && !state.authExpired) {
+    commit({ ...state, saving: false, syncError: null }, false);
+  }
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener("online", () => {
     retryDelay = 1000;
+    // Re-verify a cached account before replaying changes queued while offline.
+    if (state.ownerId) void hydrate();
     void flushOutbox();
   });
   document.addEventListener("visibilitychange", () => {
@@ -449,12 +485,39 @@ function fromServer(server: ServerState): TasteSnapshot {
 }
 
 let hydration: Promise<void> | null = null;
+let hydrationToken = 0;
+let hydrationController: AbortController | null = null;
+
+/**
+ * Invalidate an in-flight /me response. Sign-in, sign-out, account deletion, and a
+ * cross-tab account switch must never be overwritten by a request that started earlier.
+ */
+function cancelHydration() {
+  hydrationToken += 1;
+  hydrationController?.abort();
+  hydrationController = null;
+  hydration = null;
+}
+
+function expiredState(): TasteSnapshot {
+  return {
+    ...state,
+    ready: true,
+    authExpired: true,
+    saving: false,
+    syncError: "Session expired. Sign in again to sync your changes.",
+  };
+}
 
 export function hydrate(): Promise<void> {
   if (hydration) return hydration;
+  const token = ++hydrationToken;
+  const controller = new AbortController();
+  hydrationController = controller;
   hydration = (async () => {
     try {
-      const server = await api.me();
+      const server = await api.me(controller.signal);
+      if (token !== hydrationToken) return;
       if (server.user) {
         const pending = server.user.id === state.ownerId ? state.outbox : [];
         let merged = fromServer(server);
@@ -470,17 +533,41 @@ export function hydrate(): Promise<void> {
         );
         if (pending.length) void flushOutbox();
       } else if (state.ownerId) {
-        // The session ended, so cached account taste must not silently become guest taste.
-        commit({ ...emptyState(), ready: true, region: state.region }, true);
+        if (state.outbox.length) {
+          // The session expired but this device still holds changes that were never
+          // sent. Keep them and ask the same account to sign in again.
+          commit(expiredState(), true);
+        } else {
+          // The session ended, so cached account taste must not silently become guest taste.
+          commit({ ...emptyState(), ready: true, region: state.region }, true);
+        }
       } else {
-        commit({ ...state, ready: true }, false);
+        commit({ ...state, ready: true, authExpired: false }, false);
       }
     } catch (error) {
-      if (!(error instanceof ApiError) || error.status !== 401) {
-        // A network failure should not block guest use.
-        commit({ ...state, ready: true, syncError: null }, false);
+      if (token !== hydrationToken) return;
+      if (error instanceof ApiError && error.status === 401) {
+        if (state.ownerId && state.outbox.length) commit(expiredState(), true);
+        else if (state.ownerId) commit({ ...emptyState(), ready: true, region: state.region }, true);
+        else commit({ ...state, ready: true }, false);
       } else {
-        commit({ ...state, ready: true }, false);
+        // A network failure should not block guest use. A cached account stays
+        // account-owned, so edits are still queued for the next successful sync.
+        commit(
+          {
+            ...state,
+            ready: true,
+            syncError: state.ownerId
+              ? "Couldn't verify your account. Changes stay queued until you reconnect."
+              : null,
+          },
+          false,
+        );
+      }
+    } finally {
+      if (token === hydrationToken) {
+        hydration = null;
+        hydrationController = null;
       }
     }
   })();
@@ -502,7 +589,8 @@ export function toggleRating(film: Film, value: RatingValue) {
   }
 
   let outbox = state.outbox;
-  if (state.user) {
+  const accountOwned = Boolean(state.user || state.ownerId);
+  if (accountOwned) {
     const operation: SyncOperation = {
       id: newOperationId(),
       key: `rating:${film.id}`,
@@ -513,7 +601,7 @@ export function toggleRating(film: Film, value: RatingValue) {
     };
     outbox = queueOperation(outbox, operation);
   }
-  commit({ ...state, ratings, films, outbox, syncError: state.user ? null : state.syncError });
+  commit({ ...state, ratings, films, outbox, syncError: accountOwned ? null : state.syncError });
   if (state.user) void flushOutbox();
 
   if (next === null) {
@@ -534,7 +622,8 @@ export function toggleWatchlist(film: Film) {
   const films = { ...state.films, [film.id]: clean };
 
   let outbox = state.outbox;
-  if (state.user) {
+  const accountOwned = Boolean(state.user || state.ownerId);
+  if (accountOwned) {
     const operation: SyncOperation = {
       id: newOperationId(),
       key: `watchlist:${film.id}`,
@@ -545,7 +634,7 @@ export function toggleWatchlist(film: Film) {
     };
     outbox = queueOperation(outbox, operation);
   }
-  commit({ ...state, watchlist, films, outbox, syncError: state.user ? null : state.syncError });
+  commit({ ...state, watchlist, films, outbox, syncError: accountOwned ? null : state.syncError });
   if (state.user) void flushOutbox();
 
   toast(exists ? `Removed ${clean.title} from your watchlist.` : `Saved ${clean.title} to your watchlist.`);
@@ -558,7 +647,7 @@ export function setRegion(region: string) {
 
 export async function clearRatings() {
   let outbox = state.outbox;
-  if (state.user) {
+  if (state.user || state.ownerId) {
     // A pending reset supersedes any queued rating writes; an in-flight write may finish
     // first, but the reset queued behind it still leaves the account empty.
     outbox = outbox.filter((entry) => entry.kind !== "rating" || entry.id === activeId);
@@ -600,32 +689,62 @@ export function downloadExport() {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function withPending(server: AuthResponse, pending: SyncOperation[]): TasteSnapshot {
+  let next = fromServer(server);
+  for (const operation of pending) next = applyOperation(next, operation);
+  return { ...next, outbox: pending, saving: pending.length > 0 };
+}
+
+function resetSyncBackoff() {
+  retryDelay = 1000;
+  failureNotified = false;
+  if (retryTimer !== null) {
+    window.clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+}
+
 export async function signIn(email: string, password: string) {
+  const previousOwner = state.ownerId;
+  const pending = state.outbox;
   const result = await api.login(email, password, guestPayload());
-  commit({ ...fromServer(result), region: state.region });
+  cancelHydration();
+  const replay = result.user && result.user.id === previousOwner ? pending : [];
+  commit({ ...withPending(result, replay), region: state.region });
+  resetSyncBackoff();
+  if (replay.length) void flushOutbox();
   toast("Signed in. Your taste is synced.");
 }
 
 export async function signUp(email: string, password: string) {
   const result = await api.signup(email, password, guestPayload());
-  commit({ ...fromServer(result), region: state.region });
+  cancelHydration();
+  // A new account never inherits another account's unsent changes.
+  commit({ ...withPending(result, []), region: state.region });
+  resetSyncBackoff();
   toast("Account created. Your taste is synced.");
 }
 
 export async function signOut() {
   try {
     await api.logout();
-  } catch {
-    // Clearing the local session is still the right outcome.
+  } catch (error) {
+    // A dead session is already signed out; anything else means the cookie may
+    // still be valid, so keep the account on screen and let the caller retry.
+    if (!(error instanceof ApiError) || error.status !== 401) throw error;
   }
+  cancelHydration();
   // Account taste must not remain on a shared device or be imported into the next account.
   commit({ ...emptyState(), ready: true, region: state.region });
+  resetSyncBackoff();
   toast("Signed out. This browser is back to a clean guest profile.");
 }
 
 export async function deleteAccount(password: string) {
   await api.deleteAccount(password);
+  cancelHydration();
   commit({ ...emptyState(), ready: true, region: state.region });
+  resetSyncBackoff();
   toast("Your account and all of its data have been deleted.");
 }
 

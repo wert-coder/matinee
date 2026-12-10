@@ -34,7 +34,7 @@ function run(command, args, cwd) {
     });
     let output = "";
     const collect = (chunk) => {
-      output = `${output}${chunk}`.slice(-20_000);
+      output = `${output}${chunk}`.slice(-1_000_000);
     };
     child.stdout.on("data", collect);
     child.stderr.on("data", collect);
@@ -119,7 +119,7 @@ export async function startServer() {
 
   let output = "";
   const collect = (chunk) => {
-    output = `${output}${chunk}`.slice(-20_000);
+    output = `${output}${chunk}`.slice(-1_000_000);
   };
   child.stdout.on("data", collect);
   child.stderr.on("data", collect);

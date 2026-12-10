@@ -125,7 +125,7 @@ export function Discover() {
                 title={
                   surpriseCandidates.length
                     ? "Pick a film from your feed"
-                    : "You've already rated every film in your feed"
+                    : "You've already rated or saved every film in your feed"
                 }
               >
                 <ShuffleIcon size={16} /> Surprise me
@@ -298,7 +298,7 @@ function PersonalHero({ film, pick }: { film: Film; pick: Pick }) {
             {saved ? <CheckIcon size={19} /> : <BookmarkIcon size={19} />}
           </button>
           {film.trailerKey ? (
-            <Link to={`/film/${film.id}`} className="icon-button icon-button--hero" aria-label={`Watch ${film.title} trailer`}>
+            <Link to={`/film/${film.id}`} className="icon-button icon-button--hero" aria-label={`More about ${film.title}`}>
               <PlayIcon size={17} />
             </Link>
           ) : null}

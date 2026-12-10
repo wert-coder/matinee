@@ -21,6 +21,7 @@ import {
   useTaste,
 } from "../store";
 import type { TasteProfile } from "../types";
+import { toast } from "../toast";
 import { AuthModal } from "../components/AuthModal";
 import { EmptyState } from "../components/EmptyState";
 import { FilmCard } from "../components/FilmCard";
@@ -241,16 +242,37 @@ export function Taste() {
                         <div>
                           <strong>{taste.user.email}</strong>
                           <span title={taste.syncError ?? undefined}>
-                            {taste.syncError
-                              ? "Waiting to sync"
-                              : taste.saving || taste.outbox.length
-                                ? "Saving…"
-                                : "Synced across devices"}
+                            {taste.authExpired
+                              ? "Session expired — sign in again"
+                              : taste.syncError
+                                ? "Waiting to sync"
+                                : taste.saving || taste.outbox.length
+                                  ? "Saving…"
+                                  : "Synced across devices"}
                           </span>
                         </div>
                       </div>
                       <div className="account-card__actions">
-                        <button type="button" className="btn btn--secondary btn--small" onClick={() => void signOut()}>
+                        {taste.authExpired ? (
+                          <button
+                            type="button"
+                            className="btn btn--primary btn--small"
+                            onClick={() => setAccountOpen(true)}
+                          >
+                            Sign in again
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="btn btn--secondary btn--small"
+                          onClick={() => {
+                            void signOut().catch((reason: unknown) => {
+                              toast(reason instanceof Error ? reason.message : "Couldn't sign out.", {
+                                tone: "error",
+                              });
+                            });
+                          }}
+                        >
                           <LogOutIcon size={15} /> Sign out
                         </button>
                       </div>

@@ -53,6 +53,10 @@ export function SearchPalette({ open, onClose }: Props) {
 
     const controller = new AbortController();
     setLoading(true);
+    // Never keep the previous query's results selectable while the new one loads.
+    setResults([]);
+    setError(null);
+    setActive(0);
     const timer = window.setTimeout(() => {
       api
         .search(trimmed, controller.signal)

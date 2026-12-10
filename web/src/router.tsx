@@ -41,10 +41,33 @@ export function useLocation(): Location {
     return () => window.removeEventListener("popstate", update);
   }, []);
 
-  // Restore after the destination has rendered, not before its layout exists.
+  // Restore after the destination has rendered. Async pages (a film outside the
+  // catalogue, a cold catalogue fetch) grow after the first paint, so keep retrying
+  // while the document height catches up and stop as soon as the user scrolls away.
   useEffect(() => {
     const scroll = window.history.state?.matineeScroll;
-    if (typeof scroll === "number") scrollToPosition(scroll);
+    if (typeof scroll !== "number" || scroll <= 0) return;
+    scrollToPosition(scroll);
+    if (typeof ResizeObserver === "undefined") return;
+
+    let lastY = window.scrollY;
+    const observer = new ResizeObserver(() => {
+      if (Math.abs(window.scrollY - lastY) > 2) {
+        observer.disconnect();
+        return;
+      }
+      scrollToPosition(scroll);
+      lastY = window.scrollY;
+      if (document.documentElement.scrollHeight - window.innerHeight >= scroll) {
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.documentElement);
+    const timer = window.setTimeout(() => observer.disconnect(), 10_000);
+    return () => {
+      window.clearTimeout(timer);
+      observer.disconnect();
+    };
   }, [location]);
 
   return location;

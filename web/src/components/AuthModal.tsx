@@ -18,6 +18,8 @@ interface Props {
 
 export function AuthModal({ open, onClose }: Props) {
   const taste = useTaste();
+  const user = taste.user;
+  const signedIn = Boolean(user) && !taste.authExpired;
   const [mode, setMode] = useState<"signup" | "login">("signup");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -39,8 +41,15 @@ export function AuthModal({ open, onClose }: Props) {
       setPassword("");
       setDeleting(false);
       setDeletePassword("");
+      return;
     }
-  }, [open]);
+    if (taste.authExpired) {
+      setMode("login");
+      if (taste.user) setEmail(taste.user.email);
+    }
+    // Only the open/expired transition should reset the form.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, taste.authExpired]);
 
   useEffect(() => {
     if (!deleting) return;
@@ -76,9 +85,12 @@ export function AuthModal({ open, onClose }: Props) {
 
   async function logout() {
     setBusy(true);
+    setError(null);
     try {
       await signOut();
       onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Couldn't sign out. Try again.");
     } finally {
       setBusy(false);
     }
@@ -105,17 +117,17 @@ export function AuthModal({ open, onClose }: Props) {
         className="modal account-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={taste.user ? "Your account" : "Save your taste"}
+        aria-label={taste.authExpired ? "Sign in again" : taste.user ? "Your account" : "Save your taste"}
         tabIndex={-1}
       >
         <button type="button" className="modal__close icon-button" onClick={onClose} aria-label="Close">
           <XIcon size={20} />
         </button>
 
-        {taste.user ? (
+        {signedIn && user ? (
           <div className="account">
             <div className="account__avatar" aria-hidden="true">
-              {taste.user.email.slice(0, 1).toUpperCase()}
+              {user.email.slice(0, 1).toUpperCase()}
             </div>
             <p className="eyebrow">Signed in</p>
             <h2>
@@ -125,7 +137,7 @@ export function AuthModal({ open, onClose }: Props) {
                   ? "Saving your taste…"
                   : "Your taste is synced."}
             </h2>
-            <p className="account__email">{taste.user.email}</p>
+            <p className="account__email">{user.email}</p>
             <p className="account__copy">
               Your ratings and watchlist are saved through Cloudflare D1, so they follow you to
               another browser.
@@ -141,6 +153,8 @@ export function AuthModal({ open, onClose }: Props) {
               <span className="account__dot" />
               <span>{taste.watchlist.length}</span> saved
             </div>
+
+            {error && !deleting ? <p className="form-error" role="alert">{error}</p> : null}
 
             {deleting ? (
               <form className="account__form account__danger-zone" onSubmit={(event) => void remove(event)}>
@@ -203,14 +217,20 @@ export function AuthModal({ open, onClose }: Props) {
           </div>
         ) : (
           <div className="account">
-            <div className="account__avatar account__avatar--guest" aria-hidden="true">
-              <UserIcon size={24} />
+            <div
+              className={`account__avatar ${taste.authExpired ? "" : "account__avatar--guest"}`}
+              aria-hidden="true"
+            >
+              {taste.authExpired && taste.user
+                ? taste.user.email.slice(0, 1).toUpperCase()
+                : <UserIcon size={24} />}
             </div>
-            <p className="eyebrow">Optional</p>
-            <h2>Keep your taste.</h2>
+            <p className="eyebrow">{taste.authExpired ? "Session expired" : "Optional"}</p>
+            <h2>{taste.authExpired ? "Sign in again." : "Keep your taste."}</h2>
             <p className="account__copy">
-              Guest mode works forever in this browser. An account simply carries your ratings and
-              watchlist to another device.
+              {taste.authExpired
+                ? "Your ratings and watchlist are still saved on this device. Sign back in to sync the changes waiting here."
+                : "Guest mode works forever in this browser. An account simply carries your ratings and watchlist to another device."}
             </p>
 
             <div className="segmented" role="tablist" aria-label="Account access" onKeyDown={onTabKey}>
@@ -283,9 +303,15 @@ export function AuthModal({ open, onClose }: Props) {
               </button>
             </form>
 
-            <button type="button" className="account__guest" onClick={onClose}>
-              Continue as guest
-            </button>
+            {taste.authExpired ? (
+              <button type="button" className="account__guest" onClick={() => void logout()} disabled={busy}>
+                Sign out and discard pending changes
+              </button>
+            ) : (
+              <button type="button" className="account__guest" onClick={onClose}>
+                Continue as guest
+              </button>
+            )}
             <p className="account__fine">
               No email verification, no marketing, no tracking. We only store your email, a password
               hash, and the films you choose.

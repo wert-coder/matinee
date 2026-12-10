@@ -22,18 +22,49 @@ export class ApiError extends Error {
   }
 }
 
+const REQUEST_TIMEOUT_MS = 30_000;
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    credentials: "same-origin",
-    headers: {
-      ...(init.body ? { "content-type": "application/json" } : {}),
-      ...(init.headers ?? {}),
-    },
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+  const external = init.signal;
+  const forwardAbort = () => controller.abort(external?.reason);
+  if (external) {
+    if (external.aborted) controller.abort(external.reason);
+    else external.addEventListener("abort", forwardAbort, { once: true });
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      signal: controller.signal,
+      credentials: "same-origin",
+      headers: {
+        ...(init.body ? { "content-type": "application/json" } : {}),
+        ...(init.headers ?? {}),
+      },
+    });
+  } catch (error) {
+    if (external?.aborted) throw error;
+    if (timedOut) throw new ApiError("The request took too long. Try again.", 0);
+    throw new ApiError(
+      typeof navigator !== "undefined" && navigator.onLine === false
+        ? "You're offline."
+        : "Couldn't reach Matinee. Check your connection and try again.",
+      0,
+    );
+  } finally {
+    clearTimeout(timer);
+    external?.removeEventListener("abort", forwardAbort);
+  }
 
   if (!response.ok) {
-    let message = response.status === 0 ? "You're offline." : `Request failed (${response.status})`;
+    let message = `Request failed (${response.status})`;
     try {
       const body = (await response.json()) as { error?: string };
       if (body.error) message = body.error;
@@ -98,8 +129,8 @@ export const api = {
     return post<TasteProfile>("/api/taste", { likes, passes }, signal);
   },
 
-  me(): Promise<ServerState> {
-    return request<ServerState>("/api/auth/me");
+  me(signal?: AbortSignal): Promise<ServerState> {
+    return request<ServerState>("/api/auth/me", { signal });
   },
 
   signup(email: string, password: string, guest: GuestPayload): Promise<AuthResponse> {

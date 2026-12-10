@@ -131,13 +131,15 @@ export function useSimilar(film: Film | null) {
   const [failure, setFailure] = useState<FilmFailure | null>(null);
   const [attempt, setAttempt] = useState(0);
 
+  const filmId = film?.id ?? null;
+
   useEffect(() => {
-    if (!film) {
+    if (!film || filmId === null) {
       setResult(null);
       setFailure(null);
       return;
     }
-    const id = film.id;
+    const id = filmId;
     const controller = new AbortController();
     setResult(null);
     setFailure(null);
@@ -154,7 +156,10 @@ export function useSimilar(film: Film | null) {
         });
       });
     return () => controller.abort();
-  }, [film, attempt]);
+    // The id is the query identity: a cold catalogue can replace the remote film
+    // object with an equal catalogue film, and that must not refetch the row.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filmId, attempt]);
 
   const current = film && result?.id === film.id ? result : null;
   const error = film && failure?.id === film.id ? failure.message : null;
@@ -168,8 +173,19 @@ export function useExplain(film: Film | null) {
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
 
-  const likes = useMemo(() => likedFilms(taste), [taste]);
-  const passes = useMemo(() => passedFilms(taste), [taste]);
+  const ratingKey = useMemo(
+    () =>
+      Object.entries(taste.ratings)
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([id, value]) => `${id}:${value}`)
+        .join(","),
+    [taste.ratings],
+  );
+  // Watchlist toggles and sync status commits replace the taste snapshot but do not
+  // change the explain query. Keep these arrays stable so only ratings refetch it.
+  const likes = useMemo(() => likedFilms(taste), [ratingKey]);
+  const passes = useMemo(() => passedFilms(taste), [ratingKey]);
+  const filmId = film?.id ?? null;
   const queryKey =
     film && likes.length
       ? `${film.id}:${likes.map((entry) => entry.id).join(",")}:${passes.map((entry) => entry.id).join(",")}`
@@ -198,7 +214,11 @@ export function useExplain(film: Film | null) {
         });
       });
     return () => controller.abort();
-  }, [film, likes, passes, queryKey, attempt]);
+    // The id and rating key are the query identity. The same film can arrive first
+    // from /api/films and then from the cold catalogue; that object swap is not a
+    // reason to ask the explain endpoint again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filmId, likes, passes, queryKey, attempt]);
 
   const current = queryKey && result?.key === queryKey ? result.data : null;
   const error = queryKey && failure?.key === queryKey ? failure.message : null;

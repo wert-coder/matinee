@@ -74,17 +74,27 @@ export function App() {
   const filmMatch = path.match(/^\/film\/(\d+)$/);
   const filmId = filmMatch ? Number(filmMatch[1]) : null;
 
-  const accountName = taste.user ? taste.user.email.split("@")[0] : "Guest";
-  const accountStatus = taste.user
-    ? taste.syncError
-      ? "Not synced"
-      : taste.saving || taste.outbox.length
-        ? "Saving…"
-        : "Synced"
-    : "Save your taste";
-  const accountLabel = taste.user
-    ? `${accountName} ${accountStatus}, account for ${taste.user.email}`
-    : `${accountName} ${accountStatus}, account menu`;
+  const accountName = taste.user
+    ? taste.user.email.split("@")[0]
+    : taste.ownerId
+      ? "Account"
+      : "Guest";
+  const accountStatus = taste.authExpired
+    ? "Sign in again"
+    : taste.user
+      ? taste.syncError
+        ? "Not synced"
+        : taste.saving || taste.outbox.length
+          ? "Saving…"
+          : "Synced"
+      : taste.ownerId
+        ? "Not synced"
+        : "Save your taste";
+  const accountLabel = taste.authExpired
+    ? `${accountName} session expired, sign in again`
+    : taste.user
+      ? `${accountName} ${accountStatus}, account for ${taste.user.email}`
+      : `${accountName} ${accountStatus}, account menu`;
 
   let page = <NotFound />;
   if (path === "/") page = <Discover />;
@@ -92,7 +102,7 @@ export function App() {
   else if (path === "/watchlist") page = <Watchlist />;
   else if (path === "/taste") page = <Taste />;
   else if (path === "/how-it-works") page = <HowItWorks />;
-  else if (filmId !== null) page = <Film id={filmId} />;
+  else if (filmId !== null) page = <Film key={filmId} id={filmId} />;
 
   return (
     <div className="app">
