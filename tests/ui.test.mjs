@@ -673,13 +673,24 @@ test("a cached account stays account-owned when the session check fails", async 
     assert.doesNotMatch(label ?? "", /Guest/, "cached account data is not relabelled as guest");
 
     // Edits made before the next successful verification must still be queued.
+    // Block the write as well so the assertion observes the queue rather than a
+    // fast successful sync.
+    await page.route("**/api/ratings/*", (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      return route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Service unavailable" }),
+      });
+    });
     await page.goto(`${server.base}/film/${interstellar.id}`, { waitUntil: "domcontentloaded" });
     await page.locator("#film-title").waitFor({ timeout: 15_000 });
     await page.getByRole("button", { name: "Love this film", exact: true }).click();
-    const queued = await page.evaluate(
-      () => JSON.parse(localStorage.getItem("matinee.v2") ?? "{}").outbox?.length ?? 0,
+    const stored = await page.evaluate(
+      () => JSON.parse(localStorage.getItem("matinee.v2") ?? "{}"),
     );
-    assert.ok(queued > 0, "an edit made while the account is unverified is queued");
+    assert.ok(stored.ownerId, "an edit made while unverified stays account-owned");
+    assert.ok((stored.outbox?.length ?? 0) > 0, "an edit made while unverified is queued");
   } finally {
     await context.close();
   }
