@@ -172,7 +172,8 @@ export function HowItWorks() {
 
         <p className="how-fine">
           <CheckIcon size={14} /> Guest ratings live in this browser. Account ratings are stored in
-          Cloudflare D1 so they can sync. No analytics or advertising trackers are loaded.
+          Cloudflare D1 so they can sync. Posters are served by Matinee, trailers open on YouTube
+          only when you choose, and no analytics or advertising trackers are loaded.
         </p>
       </div>
     </div>

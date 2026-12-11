@@ -22,6 +22,8 @@ five-film gate.
 - **Shows the whole decision.** Film pages show the match score and shared signals when there is
   enough evidence, plus cast and crew, a trailer when one exists, and streaming options for the
   region you select (eight regions are supported).
+- **Keeps the page first-party.** Posters and provider logos are proxied through the Worker.
+  Trailers open on YouTube only after you choose one. No analytics or advertising scripts load.
 - **Keeps accounts optional.** Guests stay in `localStorage`. An email/password account syncs
   ratings and the watchlist through Cloudflare D1.
 
@@ -112,8 +114,8 @@ catalogue plus a metadata file used by the Worker and the web client. The last b
 1,808 films with zero errors at about 2.4 MB.
 
 The app does not need the TMDB API at runtime for the bundled catalogue. Live TMDB is used as a
-fallback for search results and film pages outside the catalogue. Posters and provider logos still
-load from TMDB's image CDN, with generated fallbacks when an image cannot be loaded.
+fallback for search results and film pages outside the catalogue. Posters and provider logos are
+proxied through the Worker, with generated fallbacks when an image cannot be loaded.
 
 Refresh it with:
 
@@ -128,20 +130,27 @@ Streaming availability changes often; rebuild the catalogue when “where to wat
 
 Guest state lives under `matinee.v2` in `localStorage`. Creating an account merges the guest
 ratings and watchlist into D1, then restores them with an opaque session cookie: a random token
-whose SHA-256 hash is stored in D1. Passwords are hashed with versioned PBKDF2-SHA256 at 100,000
-iterations — the production Workers Web Crypto ceiling — and a per-user salt; hashes from older
-builds are upgraded on the next successful sign-in. Login, signup, and account deletion are rate
-limited per client address. Signing out clears account-owned taste from the browser; if the
-sign-out request fails, the account stays signed in rather than showing a guest profile over a
-live session.
+whose SHA-256 hash is stored in D1. An account stores the email address you enter, a salted
+password hash, and the films you rate or save. Passwords are hashed with versioned PBKDF2-SHA256
+at 100,000 iterations — the production Workers Web Crypto ceiling — and a per-user salt; hashes
+from older builds are upgraded on the next successful sign-in. Login, signup, and account
+deletion are rate limited per client address. Signing out clears account-owned taste from the
+browser; if the sign-out request fails, the account stays signed in rather than showing a guest
+profile over a live session.
+
+Matinee does not write account emails or client addresses to its application logs. Cloudflare
+Workers invocation logs are disabled in `worker/wrangler.jsonc`, so request headers and client
+IPs are not retained there; custom logs only record fixed event names, public TMDB paths, and
+status codes. Artwork is proxied through the Worker and trailers are outbound links, so the page
+does not request TMDB images or embed YouTube directly.
 
 Unsent rating and watchlist changes are queued in `matinee.v2`. If a session expires before they
 sync, Matinee keeps those changes on the device and asks you to sign back in to the same account
 to replay them. Signing out, or choosing the discard option after expiry, removes them.
 
-The account dialog can download a JSON export of ratings and watchlist, or permanently delete
-the account after confirming the password. There is no email verification, analytics, or
-advertising script.
+The account dialog can download a JSON export of ratings, watchlist, and the account email, or
+permanently delete the account after confirming the password. There is no email verification,
+analytics, or advertising script.
 
 The schema is in [`worker/schema.sql`](worker/schema.sql):
 

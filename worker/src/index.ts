@@ -114,7 +114,8 @@ export default {
       return await handleApi(request, env, url);
     } catch (reason) {
       if (reason instanceof HttpError) return error(reason.message, reason.status);
-      console.error("matinee api failure", reason);
+      // Never log request bodies, account emails, or client addresses.
+      console.error("matinee api failure");
       return json(
         { error: "Something went wrong on our side. Try that again in a moment." },
         { status: 503 },
@@ -139,6 +140,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (path === "/api/search" && method === "GET") {
     return handleSearch(env, url);
+  }
+
+  if (path === "/api/img" || path.startsWith("/api/img/")) {
+    if (method !== "GET") return error("Method not allowed.", 405);
+    return handleImage(url);
   }
 
   if (path.startsWith("/api/film/") && method === "GET") {
@@ -431,6 +437,64 @@ async function handleTaste(request: Request, env: Env, url: URL): Promise<Respon
 }
 
 /* ------------------------------------------------------------------ */
+/* Image proxy                                                         */
+/* ------------------------------------------------------------------ */
+
+const IMAGE_PATH = /^\/(w(?:45|92|154|185|300|342|500|780|1280)|original)(\/[A-Za-z0-9._-]+\.(?:jpe?g|png|webp))$/;
+
+/**
+ * Serve TMDB artwork from our own origin so a visitor's browser never makes a
+ * passive request to a third-party image CDN. The path is strictly validated
+ * so this cannot be used as an open proxy or to reach another host.
+ */
+async function handleImage(url: URL): Promise<Response> {
+  const imagePath = url.pathname.slice("/api/img".length);
+  const match = IMAGE_PATH.exec(imagePath);
+  if (!match) return error("Image not found.", 404);
+
+  const target = `https://image.tmdb.org/t/p/${match[1]}${match[2]}`;
+  const cacheKey = new Request(target, { method: "GET" });
+  let cache: Cache | null = null;
+
+  try {
+    cache = caches.default;
+    const cached = await cache.match(cacheKey);
+    if (cached) return cached;
+  } catch {
+    cache = null;
+  }
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(target, {
+      cf: { cacheEverything: true, cacheTtl: 31_536_000 },
+    });
+  } catch {
+    return error("Image unavailable.", 502);
+  }
+  if (!upstream.ok) {
+    return error("Image not found.", upstream.status === 404 ? 404 : 502);
+  }
+
+  const headers = new Headers();
+  headers.set("content-type", upstream.headers.get("content-type") ?? "image/jpeg");
+  headers.set("cache-control", "public, max-age=31536000, immutable");
+  headers.set("cross-origin-resource-policy", "same-origin");
+  headers.set("content-security-policy", "default-src 'none'; sandbox");
+  headers.set("x-content-type-options", "nosniff");
+
+  const response = new Response(upstream.body, { status: 200, headers });
+  if (cache) {
+    try {
+      await cache.put(cacheKey, response.clone());
+    } catch {
+      // Caching is best-effort; the image still loads.
+    }
+  }
+  return response;
+}
+
+/* ------------------------------------------------------------------ */
 /* Accounts                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -465,7 +529,7 @@ async function handleSignup(request: Request, env: Env, url: URL): Promise<Respo
       // Do not confirm whether an address is registered.
       return error("We couldn't create an account with those details.", 400);
     }
-    console.error("signup insert failed", reason);
+    console.error("signup insert failed");
     return error("Couldn't create your account. Try again in a moment.", 503);
   }
 
@@ -1036,8 +1100,8 @@ async function tmdbJson<T>(
       return null;
     }
     return (await response.json()) as T;
-  } catch (reason) {
-    console.error("tmdb request threw", path, reason);
+  } catch {
+    console.error("tmdb request threw", path);
     return null;
   }
 }

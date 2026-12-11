@@ -68,6 +68,9 @@ test("health, input limits, and catalogue routes", async () => {
   const csp = home.headers.get("content-security-policy") ?? "";
   assert.match(csp, /default-src 'self'/, "HTML is served with a restrictive CSP");
   assert.match(csp, /frame-ancestors 'none'/, "CSP blocks framing");
+  assert.match(csp, /frame-src 'none'/, "CSP blocks third-party frames");
+  assert.doesNotMatch(csp, /image\.tmdb\.org/, "CSP does not allow direct TMDB image loads");
+  assert.doesNotMatch(csp, /youtube/, "CSP does not allow YouTube embeds");
   assert.equal(home.headers.get("x-content-type-options"), "nosniff");
   assert.equal(home.headers.get("x-frame-options"), "DENY");
   assert.equal(home.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
@@ -136,6 +139,52 @@ test("search folds punctuation and marks catalogue films", async () => {
 
   const punctuation = await api(`/api/search?q=${encodeURIComponent("!!!")}`);
   assert.deepEqual((await punctuation.json()).results, []);
+});
+
+test("Worker invocation logs are disabled", async () => {
+  const config = await readFile(new URL("../worker/wrangler.jsonc", import.meta.url), "utf8");
+  assert.match(
+    config,
+    /"invocation_logs"\s*:\s*false/,
+    "invocation logs cannot retain request headers or client addresses",
+  );
+});
+
+test("image proxy rejects anything outside the TMDB artwork path", async () => {
+  const badPaths = [
+    "/api/img",
+    "/api/img/",
+    "/api/img/w342/not-an-image.txt",
+    "/api/img/w999/foo.jpg",
+    "/api/img/w342/foo.svg",
+    "/api/img/w342/..%2Fsecret.jpg",
+    "/api/img/w342/%2e%2e%2fsecret.jpg",
+  ];
+  for (const path of badPaths) {
+    const response = await api(path);
+    assert.equal(response.status, 404, path);
+  }
+
+  const posted = await api("/api/img/w342/foo.jpg", { method: "POST" });
+  assert.equal(posted.status, 405);
+});
+
+test("Worker logs never contain account emails or client addresses", async () => {
+  const stamp = Date.now();
+  const email = `api-log-${stamp}@example.com`;
+  const password = "matinee-api-password";
+  const ip = clientIp();
+
+  const signup = await api("/api/auth/signup", {
+    method: "POST",
+    body: { email, password },
+    headers: { "cf-connecting-ip": ip },
+  });
+  assert.equal(signup.status, 200);
+
+  const logs = server.logs();
+  assert.ok(!logs.includes(email), "account emails are not written to Worker logs");
+  assert.ok(!logs.includes(ip), "client addresses are not written to Worker logs");
 });
 
 test("auth responses are generic and account deletion removes access", async () => {

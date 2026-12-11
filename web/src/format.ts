@@ -1,9 +1,11 @@
 import type { Film } from "./types";
 
-export const IMAGE_BASE = "https://image.tmdb.org/t/p";
+// Artwork is served through the Worker, so the page itself makes no
+// third-party image requests. The proxy validates this path again.
+export const IMAGE_BASE = "/api/img";
 
 export function image(path: string | null | undefined, size: string): string | null {
-  if (!path) return null;
+  if (!path || !/^\/[A-Za-z0-9._-]+$/.test(path)) return null;
   return `${IMAGE_BASE}/${size}${path}`;
 }
 

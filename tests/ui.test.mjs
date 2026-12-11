@@ -887,6 +887,62 @@ test("watchlist changes do not refetch the film explanation", async () => {
   }
 });
 
+test("artwork is same-origin and trailers do not load YouTube", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  const page = await context.newPage();
+  const thirdParty = [];
+  page.on("request", (request) => {
+    const host = new URL(request.url()).hostname;
+    if (
+      host === "image.tmdb.org" ||
+      host === "www.youtube.com" ||
+      host === "youtube.com" ||
+      host === "www.youtube-nocookie.com" ||
+      host === "youtube-nocookie.com" ||
+      host === "googlevideo.com"
+    ) {
+      thirdParty.push(request.url());
+    }
+  });
+
+  try {
+    await page.goto(`${server.base}/film/${parasite.id}`, { waitUntil: "domcontentloaded" });
+    await page.locator("#film-title").waitFor({ timeout: 15_000 });
+    await page.locator(".poster-image").first().waitFor({ timeout: 15_000 });
+    await page.waitForFunction(
+      () => {
+        const poster = document.querySelector(".poster-image");
+        return poster instanceof HTMLImageElement && poster.complete && poster.naturalWidth > 0;
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+
+    const src = await page.locator(".poster-image").first().getAttribute("src");
+    assert.match(src ?? "", /^\/api\/img\/w(185|342|500)\//, "artwork is served by Matinee");
+    assert.deepEqual(thirdParty, [], "the film page makes no third-party image or video requests");
+
+    await page.getByRole("button", { name: "Trailer", exact: true }).click();
+    await page.getByRole("dialog", { name: `${parasite.title} trailer` }).waitFor({
+      timeout: 10_000,
+    });
+    assert.equal(await page.locator(".trailer-modal iframe").count(), 0, "no embedded player");
+    const link = page.getByRole("link", { name: /Watch trailer on YouTube/ });
+    assert.match(
+      (await link.getAttribute("href")) ?? "",
+      /^https:\/\/www\.youtube\.com\/watch\?v=/,
+      "the trailer is an explicit outbound link",
+    );
+    assert.equal(await link.getAttribute("target"), "_blank");
+    assert.deepEqual(thirdParty, [], "opening the trailer modal does not load YouTube");
+  } finally {
+    await context.close();
+  }
+});
+
 test("a film route change closes the previous film's trailer", async () => {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 1000 },

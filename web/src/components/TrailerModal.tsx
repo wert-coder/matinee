@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { createPortal } from "react-dom";
 import { useDialogFocus } from "../dialog";
-import { XIcon } from "../icons";
+import { ExternalIcon, PlayIcon, XIcon } from "../icons";
 
 interface Props {
   open: boolean;
@@ -37,13 +37,22 @@ export function TrailerModal({ open, title, trailerKey, onClose }: Props) {
             <XIcon size={20} />
           </button>
         </div>
-        <div className="trailer-modal__frame">
-          <iframe
-            src={`https://www.youtube-nocookie.com/embed/${trailerKey}?autoplay=1&rel=0`}
-            title={`${title} trailer`}
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-            allowFullScreen
-          />
+        <div className="trailer-modal__panel">
+          <span className="trailer-modal__play" aria-hidden="true">
+            <PlayIcon size={30} />
+          </span>
+          <p className="trailer-modal__copy">
+            This trailer opens on YouTube in a new tab. Matinee does not load YouTube or send
+            anything to it until you choose to watch.
+          </p>
+          <a
+            className="btn btn--primary"
+            href={`https://www.youtube.com/watch?v=${encodeURIComponent(trailerKey ?? "")}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Watch trailer on YouTube <ExternalIcon size={16} />
+          </a>
         </div>
       </div>
     </div>,

@@ -16,6 +16,11 @@
     }
   ],
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "logs": {
+      // Invocation logs capture request headers, including client IPs. Matinee
+      // emits only fixed, non-identifying event names instead.
+      "invocation_logs": false
+    }
   }
 }
